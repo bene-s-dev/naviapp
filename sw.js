@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vialo-shell-v20';
+const CACHE_NAME = 'vialo-shell-v21';
 const TILE_CACHE_NAME = 'vialo-tiles-v1';
 
 const ASSETS_TO_CACHE = [
@@ -9,6 +9,7 @@ const ASSETS_TO_CACHE = [
   './js/app.js',
   './js/map.js',
   './js/routing.js',
+  './js/brouter_profiles.js',
   './js/geolocation.js',
   './js/poi.js',
   './js/gpx.js',

@@ -3,6 +3,8 @@
  * Interfaces with the OpenStreetMap Overpass API to query POIs in the map's current bounding box.
  */
 
+import { fetchFromOverpass } from './overpass.js';
+
 // Overpass tag mapping for our supported POI categories
 const POI_QUERIES = {
   drinking_water: 'node["amenity"="drinking_water"]',
@@ -33,10 +35,7 @@ export const POI = {
     activeTypes.forEach(type => {
       const tagQuery = POI_QUERIES[type];
       if (tagQuery) {
-        // Apply bbox filter to query
-        // E.g. node["amenity"="drinking_water"](52.1,13.1,52.2,13.2);
         if (tagQuery.startsWith('(')) {
-          // If it's a union, inject bbox into each part
           const parts = tagQuery.substring(1, tagQuery.length - 1).split(';');
           const queryWithBbox = parts
             .filter(p => p.trim())
@@ -49,29 +48,14 @@ export const POI = {
       }
     });
 
-    const overpassQL = `
-      [out:json][timeout:25];
-      (
-        ${queries}
-      );
-      out body;
-    `;
+    const overpassQL = `[out:json][timeout:25];
+(
+  ${queries}
+);
+out body;`;
 
     try {
-      const url = 'https://overpass-api.de/api/interpreter';
-      const response = await fetch(url, {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(overpassQL),
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded'
-        }
-      });
-
-      if (!response.ok) {
-        throw new Error('Overpass API returned status ' + response.status);
-      }
-
-      const data = await response.json();
+      const data = await fetchFromOverpass(overpassQL, 'Vialo-POI-v1.0');
       return this.parseOverpassData(data.elements);
     } catch (e) {
       console.error('Error fetching POIs from Overpass:', e);

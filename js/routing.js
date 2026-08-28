@@ -30,6 +30,74 @@ const SURFACE_MAPPING = {
   20: { name: 'Waldweg / Naturboden', color: '#8B5A2B', category: 'unpaved' }
 };
 
+/**
+ * Translates English turn instructions from ORS / BRouter to clear, natural German
+ */
+export function translateInstructionToGerman(text) {
+  if (!text) return 'Dem Weg folgen';
+  let t = text.trim();
+
+  // Head ... on ...
+  t = t.replace(/^Head\s+northwest\s+on\s+/i, 'Nach Nordwesten auf ');
+  t = t.replace(/^Head\s+northeast\s+on\s+/i, 'Nach Nordosten auf ');
+  t = t.replace(/^Head\s+southwest\s+on\s+/i, 'Nach Südwesten auf ');
+  t = t.replace(/^Head\s+southeast\s+on\s+/i, 'Nach Südosten auf ');
+  t = t.replace(/^Head\s+north\s+on\s+/i, 'Nach Norden auf ');
+  t = t.replace(/^Head\s+south\s+on\s+/i, 'Nach Süden auf ');
+  t = t.replace(/^Head\s+east\s+on\s+/i, 'Nach Osten auf ');
+  t = t.replace(/^Head\s+west\s+on\s+/i, 'Nach Westen auf ');
+  t = t.replace(/^Head\s+on\s+/i, 'Fahre auf ');
+  t = t.replace(/^Head\s+/i, 'Fahre ');
+
+  // Turn maneuvers
+  t = t.replace(/^Turn\s+sharp\s+left\s+onto\s+/i, 'Scharf links abbiegen auf ');
+  t = t.replace(/^Turn\s+sharp\s+right\s+onto\s+/i, 'Scharf rechts abbiegen auf ');
+  t = t.replace(/^Turn\s+slight\s+left\s+onto\s+/i, 'Halb links abbiegen auf ');
+  t = t.replace(/^Turn\s+slight\s+right\s+onto\s+/i, 'Halb rechts abbiegen auf ');
+  t = t.replace(/^Turn\s+left\s+onto\s+/i, 'Links abbiegen auf ');
+  t = t.replace(/^Turn\s+right\s+onto\s+/i, 'Rechts abbiegen auf ');
+  t = t.replace(/^Turn\s+sharp\s+left/i, 'Scharf links abbiegen');
+  t = t.replace(/^Turn\s+sharp\s+right/i, 'Scharf rechts abbiegen');
+  t = t.replace(/^Turn\s+slight\s+left/i, 'Halb links abbiegen');
+  t = t.replace(/^Turn\s+slight\s+right/i, 'Halb rechts abbiegen');
+  t = t.replace(/^Turn\s+left/i, 'Links abbiegen');
+  t = t.replace(/^Turn\s+right/i, 'Rechts abbiegen');
+
+  // Keep maneuvers
+  t = t.replace(/^Keep\s+left\s+onto\s+/i, 'Links halten auf ');
+  t = t.replace(/^Keep\s+right\s+onto\s+/i, 'Rechts halten auf ');
+  t = t.replace(/^Keep\s+left/i, 'Links halten');
+  t = t.replace(/^Keep\s+right/i, 'Rechts halten');
+
+  // Continue maneuvers
+  t = t.replace(/^Continue\s+straight\s+onto\s+/i, 'Geradeaus weiter auf ');
+  t = t.replace(/^Continue\s+straight/i, 'Geradeaus weiterfahren');
+  t = t.replace(/^Continue\s+onto\s+/i, 'Weiter auf ');
+  t = t.replace(/^Continue/i, 'Weiterfahren');
+
+  // Roundabout
+  t = t.replace(/^At\s+the\s+roundabout,\s*take\s+the\s+([0-9]+)(?:st|nd|rd|th)?\s+exit(?:\s+onto\s+)?/i, (m, n) => `Im Kreisverkehr die ${n}. Ausfahrt nehmen auf `);
+  t = t.replace(/^Enter\s+the\s+roundabout/i, 'In den Kreisverkehr einfahren');
+  t = t.replace(/^Leave\s+the\s+roundabout/i, 'Kreisverkehr verlassen');
+
+  // Destination / Arrival
+  t = t.replace(/^Arrive\s+at\s+your\s+destination/i, 'Ziel erreicht');
+  t = t.replace(/^Arrive\s+at\s+/i, 'Ankunft bei ');
+  t = t.replace(/^You\s+have\s+arrived/i, 'Ziel erreicht');
+
+  // Substring substitutions
+  t = t.replace(/\bonto\b/gi, 'auf');
+  t = t.replace(/\btowards\b/gi, 'Richtung');
+  t = t.replace(/\bdirection\b/gi, 'Richtung');
+  t = t.replace(/\bunnamed\s+road\b/gi, 'unbenannter Weg');
+  t = t.replace(/\btrack\b/gi, 'Feld-/Waldweg');
+  t = t.replace(/\bcycleway\b/gi, 'Radweg');
+  t = t.replace(/\bfootway\b/gi, 'Fußweg');
+  t = t.replace(/\bpath\b/gi, 'Pfad');
+
+  return t;
+}
+
 export const Routing = {
   /**
    * Normalizes path surface tags using heuristic plausibility rules to correct OSM mis-tags.
@@ -185,76 +253,131 @@ export const Routing = {
   },
 
   /**
-   * Fetches route from BRouter API in CSV format to get surface information per coordinate
+   * Fetches route from BRouter API in GeoJSON format to get high-resolution street geometry and segment tags
    */
   async getRouteBRouter(points, profile, options = null) {
     try {
       if (!points || points.length < 2) {
         throw new Error('Mindestens Start- und Endpunkt benötigt.');
       }
-    
-    const lonlats = points.map(pt => {
-      const lon = pt.lon !== undefined ? pt.lon : pt.lng;
-      return `${lon},${pt.lat}`;
-    }).join('|');
 
-    let response;
-    
-    // If we have options, generate custom profile and POST it
-    if (options) {
-      options.profile = profile;
-      const customProfileText = generateBRouterProfile(options);
-      const url = `https://brouter.de/brouter?lonlats=${encodeURIComponent(lonlats)}&profile=custom&alternativeidx=0&format=csv`;
-      
-      try {
-        response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'text/plain'
-          },
-          body: customProfileText
-        });
-      } catch (err) {
-        console.error('Failed to fetch BRouter custom profile route:', err);
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        const lat = pt ? pt.lat : null;
+        const lon = pt ? (pt.lon !== undefined ? pt.lon : pt.lng) : null;
+        if (lat == null || lon == null || isNaN(lat) || isNaN(lon) || (lat === 0 && lon === 0)) {
+          throw new Error(`Wegpunkt ${i + 1} (${pt?.name || 'Unbekannt'}) hat ungültige Koordinaten.`);
+        }
       }
-    }
 
-    // Fallback: if we didn't use options, or the custom profile POST failed, fetch using standard GET profile
-    if (!response || !response.ok) {
-      console.warn('Falling back to standard BRouter GET request...');
-      const url = `https://brouter.de/brouter?lonlats=${encodeURIComponent(lonlats)}&profile=${profile === 'foot-hiking' ? 'hiking' : (profile === 'cycling-road' ? 'fastbike' : 'trekking')}&alternativeidx=0&format=csv`;
-      response = await fetch(url);
-    }
+      const lonlats = points.map(pt => {
+        const lon = pt.lon !== undefined ? pt.lon : pt.lng;
+        return `${lon},${pt.lat}`;
+      }).join('|');
 
-    if (!response.ok) {
-      throw new Error(`BRouter meldet Fehler ${response.status}`);
-    }
+      const brouterProfile = (profile === 'foot-hiking' || profile === 'hiking' || profile === 'hiking-mountain') ? 'hiking-mountain' : ((profile === 'cycling-road' || profile === 'fastbike') ? 'fastbike' : 'trekking');
+      const url = `https://brouter.de/brouter?lonlats=${encodeURIComponent(lonlats)}&profile=${brouterProfile}&alternativeidx=0&format=geojson`;
 
-    const csvText = await response.text();
-    const parsed = this.parseBRouterCSV(csvText);
-    if (!parsed) {
-      throw new Error('BRouter Route konnte nicht geparst werden.');
-    }
+      const response = await fetch(url);
+      if (!response.ok) {
+        throw new Error(`BRouter meldet Fehler ${response.status}`);
+      }
 
+      const geojsonData = await response.json();
+      if (!geojsonData.features || geojsonData.features.length === 0) {
+        throw new Error('Keine Route zwischen diesen Punkten gefunden.');
+      }
+
+      const feature = geojsonData.features[0];
+      const coordinates = feature.geometry.coordinates; // High-resolution street/trail coordinates!
+      const properties = feature.properties || {};
+      const messages = properties.messages || [];
+
+      const segments = [];
       const surfaceDistances = {};
 
-      for (const seg of parsed.segments) {
-        this.normalizePathSurface(seg);
-        const segDist = seg.distance / 1000;
-        const details = getSurfaceDetails(seg.effective_surface || seg.surface);
-        const name = details.name;
-        if (!surfaceDistances[name]) {
-          surfaceDistances[name] = {
-            distance: 0,
-            color: details.color
+      if (messages.length > 1) {
+        const header = messages[0];
+        const lonIdx = header.indexOf('Longitude');
+        const latIdx = header.indexOf('Latitude');
+        const eleIdx = header.indexOf('Elevation');
+        const distIdx = header.indexOf('Distance');
+        const timeIdx = header.indexOf('Time');
+        const energyIdx = header.indexOf('Energy');
+        const tagsIdx = header.indexOf('WayTags') !== -1 ? header.indexOf('WayTags') : header.indexOf('OSM-Tags');
+
+        for (let i = 1; i < messages.length; i++) {
+          const row = messages[i];
+          if (row.length < header.length) continue;
+
+          const lon = parseFloat(row[lonIdx]) / 1000000;
+          const lat = parseFloat(row[latIdx]) / 1000000;
+          const ele = eleIdx !== -1 ? parseFloat(row[eleIdx]) : null;
+          const dist = distIdx !== -1 ? parseFloat(row[distIdx]) : 0;
+          const time = timeIdx !== -1 ? parseFloat(row[timeIdx]) : 0;
+          const energy = energyIdx !== -1 ? parseFloat(row[energyIdx]) : 0;
+          const tags = tagsIdx !== -1 ? row[tagsIdx] : '';
+
+          let surface = 'unbekannt';
+          let highway = 'unbekannt';
+          let tracktype = '';
+          if (tags) {
+            const pairs = tags.trim().split(/[\s,;]+/);
+            for (const p of pairs) {
+              const parts = p.split('=');
+              if (parts[0] === 'surface') surface = parts[1] || 'unbekannt';
+              else if (parts[0] === 'highway') highway = parts[1] || 'unbekannt';
+              else if (parts[0] === 'tracktype') tracktype = parts[1] || '';
+            }
+          }
+
+          const seg = {
+            lat,
+            lon,
+            ele,
+            distance: dist,
+            time,
+            energy,
+            surface,
+            highway,
+            tracktype
           };
+          this.normalizePathSurface(seg);
+          segments.push(seg);
+
+          const segDist = dist / 1000;
+          const details = getSurfaceDetails(seg.effective_surface || seg.surface);
+          const sName = details.name;
+          if (!surfaceDistances[sName]) {
+            surfaceDistances[sName] = { distance: 0, color: details.color };
+          }
+          surfaceDistances[sName].distance += segDist;
         }
-        surfaceDistances[name].distance += segDist;
       }
+
+      // Calculate ascent / descent
+      let totalAscent = 0;
+      let totalDescent = 0;
+      let prevEle = null;
+      coordinates.forEach(c => {
+        if (c.length >= 3) {
+          const ele = c[2];
+          if (prevEle !== null) {
+            const diff = ele - prevEle;
+            if (diff > 0) totalAscent += diff;
+            else totalDescent += Math.abs(diff);
+          }
+          prevEle = ele;
+        }
+      });
+
+      const totalDistKm = parseFloat(properties['track-length'] || 0) / 1000 || (coordinates.length > 1 ? 1 : 0);
+      const totalDurationSec = parseFloat(properties['total-time'] || 0) || Math.round(totalDistKm / 0.004);
+      const elevationGain = properties['filtered ascend'] ? parseInt(properties['filtered ascend']) : Math.round(totalAscent);
 
       const surfacesSummary = Object.keys(surfaceDistances).map(name => {
         const data = surfaceDistances[name];
-        const pct = parsed.stats.distance > 0 ? Math.round((data.distance / parsed.stats.distance) * 100) : 0;
+        const pct = totalDistKm > 0 ? Math.round((data.distance / totalDistKm) * 100) : 0;
         return {
           name: name,
           pct: pct,
@@ -263,37 +386,27 @@ export const Routing = {
         };
       }).sort((a, b) => b.distance - a.distance);
 
-      const geojson = {
-        type: 'FeatureCollection',
-        features: [
-          {
-            type: 'Feature',
-            geometry: {
-              type: 'LineString',
-              coordinates: parsed.coordinates
-            },
-            properties: {
-              'track-length': parsed.stats.distance * 1000,
-              'total-time': parsed.stats.duration,
-              'elevation-gain': parsed.stats.elevationGain,
-              'elevation-loss': parsed.stats.elevationLoss
-            }
-          }
-        ]
-      };
+      if (surfacesSummary.length === 0) {
+        surfacesSummary.push({ name: 'Asphalt / Befestigt', pct: 100, color: '#636366', distance: totalDistKm });
+      }
 
       return {
-        geojson: geojson,
-        stats: parsed.stats,
+        geojson: feature,
+        stats: {
+          distance: totalDistKm,
+          duration: totalDurationSec,
+          elevationGain: elevationGain,
+          elevationLoss: Math.round(totalDescent)
+        },
         steps: [
           {
             instruction: 'Folge der berechneten Route',
-            distance: parsed.stats.distance * 1000,
-            way_points: [0, parsed.coordinates.length - 1]
+            distance: totalDistKm * 1000,
+            way_points: [0, coordinates.length - 1]
           }
         ],
-        coordinates: parsed.coordinates,
-        segments: parsed.segments,
+        coordinates: coordinates,
+        segments: segments,
         surfaces: surfacesSummary
       };
     } catch (e) {
@@ -501,13 +614,18 @@ export const Routing = {
           elevationGain: Math.round(totalAscent),
           elevationLoss: Math.round(totalDescent)
         },
-        steps: segment.steps || [
-          {
-            instruction: 'Folge der berechneten Route',
-            distance: segment.distance,
-            way_points: [0, coordinates.length - 1]
-          }
-        ],
+        steps: (segment.steps && segment.steps.length > 0)
+          ? segment.steps.map(s => ({
+              ...s,
+              instruction: translateInstructionToGerman(s.instruction)
+            }))
+          : [
+              {
+                instruction: 'Folge der berechneten Route',
+                distance: segment.distance,
+                way_points: [0, coordinates.length - 1]
+              }
+            ],
         coordinates: coordinates,
         segments: segments,
         surfaces: surfacesInfo
@@ -597,44 +715,6 @@ export const Routing = {
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 
     return R * c;
-  },
-
-  /**
-   * Reverse geocodes coordinates to a clean address using Nominatim
-   */
-  async reverseGeocode(lat, lon) {
-    const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json&accept-language=de,en`;
-    try {
-      const response = await fetch(url, {
-        headers: {
-          'User-Agent': 'Vialo-Client'
-        }
-      });
-      if (!response.ok) throw new Error('Nominatim reverse failed');
-      const data = await response.json();
-      return this.formatAddress(data) || data.display_name || `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
-    } catch (e) {
-      console.error('Reverse Geocode Error:', e);
-      return `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
-    }
-  },
-
-  /**
-   * Communicates with Gemini API to generate route waypoints and details
-   */
-  async generateMagicTrackRoute(params) {
-    const response = await fetch('/api/generate-route', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params)
-    });
-    
-    if (!response.ok) {
-      const errRes = await response.json().catch(() => ({}));
-      throw new Error(errRes.error || `Server antwortete mit Status ${response.status}`);
-    }
-    
-    return await response.json();
   }
 };
 

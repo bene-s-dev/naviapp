@@ -4,7 +4,7 @@
  */
 
 import { MapController } from './map.js';
-import { Routing } from './routing.js';
+import { Routing, translateInstructionToGerman } from './routing.js';
 import { Storage } from './storage.js';
 import { GPX } from './gpx.js';
 import { Geolocation } from './geolocation.js';
@@ -33,6 +33,9 @@ const State = {
   isNavigating: false,
   isTracking: false,
   isPickOnMapActive: false,
+  gpsButtonState: 0, // 0 = idle, 1 = located/following, 2 = compass rotation
+  lastUserPosition: null,
+  magicResult: null,
   routingEngine: 'brouter',
   apiKey: null,
   brouterOptions: {},
@@ -135,7 +138,18 @@ const DOM = {
   navIcon: document.getElementById('nav-instruction-icon'),
   navDist: document.getElementById('nav-instruction-dist'),
   navText: document.getElementById('nav-instruction-text'),
+  navRerouteCurrentPosBtn: document.getElementById('nav-reroute-current-pos-btn'),
   stopNavBtn: document.getElementById('stop-nav-btn'),
+
+  // Google Maps Style Navigation Bottom HUD Card
+  navBottomHud: document.getElementById('nav-bottom-hud'),
+  navHudEta: document.getElementById('nav-hud-eta'),
+  navHudTime: document.getElementById('nav-hud-time'),
+  navHudDist: document.getElementById('nav-hud-dist'),
+  navHudEle: document.getElementById('nav-hud-ele'),
+  navHudOledBtn: document.getElementById('nav-hud-oled-btn'),
+  navHudRecenterBtn: document.getElementById('nav-hud-recenter-btn'),
+  navHudStopBtn: document.getElementById('nav-hud-stop-btn'),
   
   // Mobile Bottom Sheet & Panels
   bottomSheet: document.getElementById('bottom-sheet'),
@@ -149,6 +163,7 @@ const DOM = {
   userMenuBtn: document.getElementById('user-menu-btn'),
   searchBarInput: document.getElementById('search-bar-input'),
   searchBarResults: document.getElementById('search-bar-results'),
+  mapUndoBtn: document.getElementById('map-undo-btn'),
   offlineMapsBtn: document.getElementById('offline-maps-btn'),
 
   // Bottom Sheet Containers
@@ -202,36 +217,6 @@ const DOM = {
 
 
 
-  // MagicTrack AI Modal
-  magicTrackBtn: document.getElementById('magic-track-btn'),
-  magicTrackModal: document.getElementById('magic-track-modal'),
-  closeMagicModalBtn: document.getElementById('close-magic-modal-btn'),
-  magicStartInput: document.getElementById('magic-start-input'),
-  magicGpsBtn: document.getElementById('magic-gps-btn'),
-  magicGpsStatus: document.getElementById('magic-gps-status'),
-  magicFreeText: document.getElementById('magic-free-text'),
-  magicLengthMin: document.getElementById('magic-length-min'),
-  magicLengthMax: document.getElementById('magic-length-max'),
-  magicLengthTrack: document.getElementById('magic-length-track'),
-  magicLengthVal: document.getElementById('magic-length-val'),
-  magicTimeMin: document.getElementById('magic-time-min'),
-  magicTimeMax: document.getElementById('magic-time-max'),
-  magicTimeTrack: document.getElementById('magic-time-track'),
-  magicTimeVal: document.getElementById('magic-time-val'),
-  magicEffortSelect: document.getElementById('magic-effort-select'),
-  magicGenerateBtn: document.getElementById('magic-generate-btn'),
-  magicInputState: document.getElementById('magic-input-state'),
-  magicLoadingState: document.getElementById('magic-loading-state'),
-  magicResultState: document.getElementById('magic-result-state'),
-  magicLoadingTitle: document.getElementById('magic-loading-title'),
-  magicLoadingDesc: document.getElementById('magic-loading-desc'),
-  magicStep1: document.getElementById('magic-step-1'),
-  magicStep2: document.getElementById('magic-step-2'),
-  magicStep3: document.getElementById('magic-step-3'),
-  magicResultReply: document.getElementById('magic-result-reply'),
-  magicResultWaypoints: document.getElementById('magic-result-waypoints'),
-  magicResultApplyBtn: document.getElementById('magic-result-apply-btn'),
-  magicResultEditBtn: document.getElementById('magic-result-edit-btn'),
   searchMapRoutesBtn: document.getElementById('search-map-routes-btn'),
   overpassPanel: document.getElementById('overpass-routes-panel'),
   closeOverpassBtn: document.getElementById('close-overpass-btn'),
@@ -256,9 +241,6 @@ document.addEventListener('DOMContentLoaded', () => {
   
   // Setup Event Listeners
   setupEventListeners();
-  
-  // Setup MagicTrack Modal
-  initMagicTrack();
   
   // Setup Geolocation callbacks
   setupGeolocation();
@@ -511,20 +493,25 @@ function loadSettings() {
     if (savedRoute) {
       const parsed = JSON.parse(savedRoute);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        State.routePoints = parsed;
-        
-        // Truncate search bar on startup if points exist (Clean Map Mode)
-        if (DOM.floatingSearchBar) DOM.floatingSearchBar.classList.add('search-hidden');
-        if (DOM.mapUndoBtn) DOM.mapUndoBtn.classList.remove('hidden');
+        const cleanPoints = parsed.filter(pt => pt && typeof pt.lat === 'number' && typeof pt.lon === 'number' && !(pt.lat === 0 && pt.lon === 0));
+        if (cleanPoints.length > 0) {
+          State.routePoints = cleanPoints;
+          
+          // Truncate search bar on startup if points exist (Clean Map Mode)
+          if (DOM.floatingSearchBar) DOM.floatingSearchBar.classList.add('search-hidden');
+          if (DOM.mapUndoBtn) DOM.mapUndoBtn.classList.remove('hidden');
 
-        // Delay execution slightly so map is ready
-        setTimeout(() => {
-          updateSearchInputsFromPoints();
-          renderRoutePoints();
-          if (State.routePoints.length >= 2) {
-            calculateAndDisplayRoute();
-          }
-        }, 500);
+          // Delay execution slightly so map is ready
+          setTimeout(() => {
+            updateSearchInputsFromPoints();
+            renderRoutePoints();
+            if (State.routePoints.length >= 2) {
+              calculateAndDisplayRoute(true);
+            }
+          }, 500);
+        } else {
+          localStorage.removeItem('planned_route');
+        }
       }
     }
   } catch (err) {
@@ -619,6 +606,30 @@ function setupEventListeners() {
             if (DOM.mapUndoBtn) DOM.mapUndoBtn.classList.add('hidden');
             if (DOM.searchBarInput) DOM.searchBarInput.value = '';
           }
+        }
+      }
+    });
+  }
+
+  if (DOM.navRerouteCurrentPosBtn) {
+    DOM.navRerouteCurrentPosBtn.addEventListener('click', startRouteFromCurrentLocation);
+  }
+
+  // Google Maps Style Bottom HUD event listeners
+  if (DOM.navHudStopBtn) {
+    DOM.navHudStopBtn.addEventListener('click', stopNavigation);
+  }
+  if (DOM.navHudOledBtn) {
+    DOM.navHudOledBtn.addEventListener('click', () => toggleOledSaveMode(true));
+  }
+  if (DOM.navHudRecenterBtn) {
+    DOM.navHudRecenterBtn.addEventListener('click', () => {
+      const pos = Geolocation.currentPosition || State.lastUserPosition;
+      if (pos) {
+        const lat = pos.lat !== undefined ? pos.lat : (pos.coords ? pos.coords.latitude : 0);
+        const lon = pos.lng !== undefined ? pos.lng : (pos.lon !== undefined ? pos.lon : (pos.coords ? pos.coords.longitude : 0));
+        if (lat && lon) {
+          MapController.map.flyTo([lat, lon], 17, { animate: true, duration: 0.6 });
         }
       }
     });
@@ -826,37 +837,84 @@ function setupEventListeners() {
     triggerAutoRouting();
   });
 
-  setupAddressSearch(DOM.searchBarInput, DOM.searchBarResults, (loc) => {
-    // When search item is selected, it acts as destination (Zielort)
+  setupAddressSearch(DOM.searchBarInput, DOM.searchBarResults, async (loc) => {
+    // When search item is selected from floating search bar:
     if (State.routePoints.length === 0) {
-      State.routePoints = [
-        { name: 'Mein Standort', lat: 0, lon: 0 },
-        loc
-      ];
+      if (Geolocation.currentPosition) {
+        State.routePoints = [
+          {
+            name: 'Aktueller Standort',
+            lat: Geolocation.currentPosition.lat,
+            lon: Geolocation.currentPosition.lng
+          },
+          loc
+        ];
+        updateSearchInputsFromPoints();
+        renderRoutePoints();
+        DOM.sheetPlanningContainer.classList.remove('hidden');
+        DOM.sheetResultsContainer.classList.add('hidden');
+        DOM.bottomSheet.classList.add('half-open');
+        triggerAutoRouting();
+      } else if (navigator.geolocation) {
+        DOM.startInput.value = 'Ermittle Standort...';
+        DOM.destInput.value = loc.name;
+        DOM.sheetPlanningContainer.classList.remove('hidden');
+        DOM.sheetResultsContainer.classList.add('hidden');
+        DOM.bottomSheet.classList.add('half-open');
+
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            State.routePoints = [
+              {
+                name: 'Aktueller Standort',
+                lat: pos.coords.latitude,
+                lon: pos.coords.longitude
+              },
+              loc
+            ];
+            updateSearchInputsFromPoints();
+            renderRoutePoints();
+            triggerAutoRouting();
+          },
+          (err) => {
+            console.warn('Geolocation failed on search bar select:', err);
+            State.routePoints = [loc];
+            DOM.startInput.value = '';
+            DOM.destInput.value = loc.name;
+            DOM.startInput.placeholder = 'Startort eingeben...';
+            DOM.startInput.focus();
+            renderRoutePoints();
+          },
+          { enableHighAccuracy: true, timeout: 6000 }
+        );
+      } else {
+        State.routePoints = [loc];
+        DOM.startInput.value = '';
+        DOM.destInput.value = loc.name;
+        DOM.startInput.placeholder = 'Startort eingeben...';
+        DOM.startInput.focus();
+        renderRoutePoints();
+        DOM.sheetPlanningContainer.classList.remove('hidden');
+        DOM.sheetResultsContainer.classList.add('hidden');
+        DOM.bottomSheet.classList.add('half-open');
+      }
     } else if (State.routePoints.length === 1) {
       State.routePoints.push(loc);
+      updateSearchInputsFromPoints();
+      renderRoutePoints();
+      DOM.sheetPlanningContainer.classList.remove('hidden');
+      DOM.sheetResultsContainer.classList.add('hidden');
+      DOM.bottomSheet.classList.add('half-open');
+      triggerAutoRouting();
     } else {
-      State.routePoints[1] = loc;
+      State.routePoints[State.routePoints.length - 1] = loc;
+      updateSearchInputsFromPoints();
+      renderRoutePoints();
+      DOM.sheetPlanningContainer.classList.remove('hidden');
+      DOM.sheetResultsContainer.classList.add('hidden');
+      DOM.bottomSheet.classList.add('half-open');
+      triggerAutoRouting();
     }
-    
-    // Try to set current location as start if start lat/lon is 0
-    if (State.routePoints[0] && State.routePoints[0].lat === 0 && Geolocation.currentPosition) {
-      State.routePoints[0] = {
-        name: 'Mein Standort',
-        lat: Geolocation.currentPosition.lat,
-        lon: Geolocation.currentPosition.lng
-      };
-    }
-    
-    updateSearchInputsFromPoints();
-    renderRoutePoints();
-    
-    // Open Bottom Sheet in planning mode (Zustand 1)
-    DOM.sheetPlanningContainer.classList.remove('hidden');
-    DOM.sheetResultsContainer.classList.add('hidden');
-    DOM.bottomSheet.classList.add('half-open');
-    
-    triggerAutoRouting();
   });
 
   // Use my location for Start
@@ -902,19 +960,51 @@ function setupEventListeners() {
       lat: e.latlng.lat,
       lon: e.latlng.lng
     };
+
+    const userPos = Geolocation.currentPosition || State.lastUserPosition;
     
     if (State.isPickOnMapActive) {
       // Pick on Map sets/replaces the destination (or appends if less than 2)
-      if (State.routePoints.length <= 1) {
+      if (State.routePoints.length === 0 && userPos) {
+        const uLat = userPos.lat !== undefined ? userPos.lat : userPos.coords.latitude;
+        const uLon = userPos.lng !== undefined ? userPos.lng : (userPos.lon !== undefined ? userPos.lon : userPos.coords.longitude);
+        State.routePoints = [
+          { name: 'Mein Standort', lat: uLat, lon: uLon },
+          loc
+        ];
+        MapController.setMarker('start', [uLat, uLon]);
+        MapController.setMarker('dest', [loc.lat, loc.lon]);
+      } else if (State.routePoints.length <= 1) {
         State.routePoints.push(loc);
+        MapController.setMarker('dest', [loc.lat, loc.lon]);
       } else {
         State.routePoints[State.routePoints.length - 1] = loc;
+        MapController.setMarker('dest', [loc.lat, loc.lon]);
       }
       State.isPickOnMapActive = false;
       DOM.pickOnMapBtn.classList.remove('active');
     } else {
-      // Regular map click: appends waypoints!
-      State.routePoints.push(loc);
+      // If no route points planned yet and GPS position is available, use GPS as Start and clicked point as Ziel!
+      if (State.routePoints.length === 0 && userPos) {
+        const uLat = userPos.lat !== undefined ? userPos.lat : userPos.coords.latitude;
+        const uLon = userPos.lng !== undefined ? userPos.lng : (userPos.lon !== undefined ? userPos.lon : userPos.coords.longitude);
+        State.routePoints = [
+          { name: 'Mein Standort', lat: uLat, lon: uLon },
+          loc
+        ];
+        MapController.setMarker('start', [uLat, uLon]);
+        MapController.setMarker('dest', [loc.lat, loc.lon]);
+      } else if (State.routePoints.length === 0) {
+        State.routePoints.push(loc);
+        MapController.setMarker('start', [loc.lat, loc.lon]);
+      } else if (State.routePoints.length === 1) {
+        State.routePoints.push(loc);
+        MapController.setMarker('dest', [loc.lat, loc.lon]);
+      } else {
+        // If route already exists (>= 2 points), clicking updates the destination point!
+        State.routePoints[State.routePoints.length - 1] = loc;
+        MapController.setMarker('dest', [loc.lat, loc.lon]);
+      }
     }
     
     // Clean Map Mode: slide search bar up and show undo button
@@ -1464,6 +1554,28 @@ function setupAddressSearch(inputEl, resultsEl, onSelectCallback) {
     }, 400);
   });
 
+  // Enter key immediately triggers or selects first result
+  inputEl.addEventListener('keydown', async (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      clearTimeout(timeoutId);
+      const query = inputEl.value.trim();
+      if (!query) return;
+
+      const firstItem = resultsEl.querySelector('.search-result-item');
+      if (firstItem && !resultsEl.classList.contains('hidden')) {
+        firstItem.click();
+      } else {
+        const results = await Routing.searchAddress(query);
+        if (results && results.length > 0) {
+          inputEl.value = results[0].name;
+          resultsEl.classList.add('hidden');
+          onSelectCallback(results[0]);
+        }
+      }
+    }
+  });
+
   // Hide lists when clicking outside
   document.addEventListener('click', (e) => {
     if (e.target !== inputEl) {
@@ -1517,8 +1629,11 @@ async function performOverpassSearch() {
       // Tooltip
       route.polyline.bindTooltip(route.name, { sticky: true });
 
-      // Click on map polyline -> highlight in list
-      route.polyline.on('click', () => {
+      // Click on map polyline -> highlight in list and prevent map click bubbling
+      route.polyline.on('click', (e) => {
+        if (e && e.originalEvent) {
+          L.DomEvent.stopPropagation(e);
+        }
         selectOverpassRoute(index);
       });
 
@@ -1586,13 +1701,9 @@ function selectOverpassRoute(index, zoomTo = false) {
   }
 
   // Load the clicked Overpass route into the active routing/navigation state
-  const flatCoords = [];
-  route.geometry.forEach(path => {
-    path.forEach(pt => {
-      // Convert [lat, lon] to [lon, lat, 0] for the app's routing State
-      flatCoords.push([pt[1], pt[0], 0]);
-    });
-  });
+  const chains = route.geometry; // Already assembled into continuous chains in Overpass.searchRoutes
+  const longestChain = chains.reduce((a, b) => (a.length > b.length ? a : b), chains[0] || []);
+  const flatCoords = longestChain.map(pt => [pt[1], pt[0], 0]);
 
   if (flatCoords.length > 1) {
     const startCoord = flatCoords[0];
@@ -1602,6 +1713,10 @@ function selectOverpassRoute(index, zoomTo = false) {
       { name: route.name + ' (Start)', lat: startCoord[1], lon: startCoord[0] },
       { name: route.name + ' (Ziel)', lat: endCoord[1], lon: endCoord[0] }
     ];
+
+    // Place Start and Destination markers on map
+    MapController.setMarker('start', [startCoord[1], startCoord[0]]);
+    MapController.setMarker('dest', [endCoord[1], endCoord[0]]);
 
     updateSearchInputsFromPoints();
     renderRoutePoints();
@@ -1618,8 +1733,10 @@ function selectOverpassRoute(index, zoomTo = false) {
     const geojson = {
       type: 'Feature',
       geometry: {
-        type: 'LineString',
-        coordinates: flatCoords
+        type: chains.length > 1 ? 'MultiLineString' : 'LineString',
+        coordinates: chains.length > 1 
+          ? chains.map(chain => chain.map(pt => [pt[1], pt[0], 0]))
+          : flatCoords
       },
       properties: {
         name: route.name
@@ -1649,9 +1766,64 @@ function selectOverpassRoute(index, zoomTo = false) {
     // Draw active route on the map
     MapController.drawRoute(geojson);
 
+    // Hide Overpass route search results panel so the user sees the full map & route
+    if (DOM.overpassPanel) DOM.overpassPanel.classList.add('hidden');
+
     // Update UI panels, bottom sheet details, and elevation profile
     updateRouteUI(State.calculatedRoute);
     saveRouteToHistory(State.calculatedRoute);
+
+    // Asynchronously fetch real elevations via Open-Meteo elevation API
+    (async () => {
+      try {
+        const sampleCount = Math.min(80, flatCoords.length);
+        const step = Math.max(1, Math.floor(flatCoords.length / sampleCount));
+        const sampleIndices = [];
+        for (let i = 0; i < flatCoords.length; i += step) {
+          sampleIndices.push(i);
+        }
+        if (sampleIndices[sampleIndices.length - 1] !== flatCoords.length - 1) {
+          sampleIndices.push(flatCoords.length - 1);
+        }
+
+        const lats = sampleIndices.map(i => flatCoords[i][1].toFixed(5)).join(',');
+        const lons = sampleIndices.map(i => flatCoords[i][0].toFixed(5)).join(',');
+        const res = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lons}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data || !data.elevation || !Array.isArray(data.elevation)) return;
+
+        // Interpolate elevation back into flatCoords
+        let gain = 0;
+        let loss = 0;
+        for (let s = 0; s < sampleIndices.length - 1; s++) {
+          const idxA = sampleIndices[s];
+          const idxB = sampleIndices[s + 1];
+          const eleA = data.elevation[s] || 0;
+          const eleB = data.elevation[s + 1] || 0;
+          const count = idxB - idxA;
+
+          for (let k = 0; k <= count; k++) {
+            const ratio = count > 0 ? k / count : 0;
+            const ele = Math.round(eleA + (eleB - eleA) * ratio);
+            flatCoords[idxA + k][2] = ele;
+          }
+
+          const diff = eleB - eleA;
+          if (diff > 0) gain += diff;
+          else loss += Math.abs(diff);
+        }
+
+        State.calculatedRoute.stats.elevationGain = Math.round(gain);
+        State.calculatedRoute.stats.elevationLoss = Math.round(loss);
+        State.calculatedRoute.coordinates = flatCoords;
+
+        // Re-render UI & elevation canvas with populated elevations
+        updateRouteUI(State.calculatedRoute);
+      } catch (err) {
+        console.warn('Could not fetch elevation for overpass route:', err);
+      }
+    })();
   }
 }
 
@@ -1799,6 +1971,9 @@ function updateRouteUI(route) {
   
   // Expand bottom sheet to half-open
   DOM.bottomSheet.classList.add('half-open');
+
+  // Hide "Routen finden" button while a route is actively displayed
+  if (DOM.searchMapRoutesBtn) DOM.searchMapRoutesBtn.classList.add('hidden');
 }
 
 function renderNavigationInstructions(steps) {
@@ -1878,39 +2053,42 @@ function clearRoute() {
   State.routePoints = [];
   State.calculatedRoute = null;
   
-  DOM.startInput.value = '';
-  DOM.destInput.value = '';
+  if (DOM.startInput) DOM.startInput.value = '';
+  if (DOM.destInput) DOM.destInput.value = '';
   if (DOM.searchBarInput) DOM.searchBarInput.value = '';
   if (DOM.clearBtn) DOM.clearBtn.classList.remove('active');
   
-  DOM.routeInfoSection.classList.add('hidden');
-  DOM.longPressActions.classList.add('hidden');
+  if (DOM.routeInfoSection) DOM.routeInfoSection.classList.add('hidden');
+  if (DOM.longPressActions) DOM.longPressActions.classList.add('hidden');
   MapController.clearLongPressMarker();
+  MapController.clearRouteGraphics();
+
+  // Reset Surface breakdown & Elevation canvas
+  if (DOM.progressBar) DOM.progressBar.innerHTML = '';
+  if (DOM.surfaceList) DOM.surfaceList.innerHTML = '';
+  const elevCanvas = document.getElementById('elevation-profile-canvas');
+  if (elevCanvas) {
+    const ctx = elevCanvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, elevCanvas.width, elevCanvas.height);
+  }
+  if (DOM.navigationInstructions) DOM.navigationInstructions.innerHTML = '';
 
   // Clean Map Mode Reset
   if (DOM.floatingSearchBar) DOM.floatingSearchBar.classList.remove('search-hidden');
   if (DOM.mapUndoBtn) DOM.mapUndoBtn.classList.add('hidden');
   
   // Reset Bottom sheet
-  DOM.sheetSummaryDist.textContent = '0.0 km';
-  DOM.sheetSummaryDur.textContent = '00:00';
-  DOM.bottomSheet.classList.remove('half-open', 'fully-open');
+  if (DOM.sheetSummaryDist) DOM.sheetSummaryDist.textContent = '0.0 km';
+  if (DOM.sheetSummaryDur) DOM.sheetSummaryDur.textContent = '00:00';
+  if (DOM.bottomSheet) DOM.bottomSheet.classList.remove('half-open', 'fully-open');
 
-  // Go back in history if we have pushed states
-  let backCount = 0;
-  if (State.sheetStatePushed) backCount++;
-  if (State.routeStatePushed) backCount++;
-  if (backCount > 0) {
-    State.sheetStatePushed = false;
-    State.routeStatePushed = false;
-    history.go(-backCount);
-  }
+  State.sheetStatePushed = false;
+  State.routeStatePushed = false;
 
   // Show planning and hide results container
-  DOM.sheetPlanningContainer.classList.remove('hidden');
-  DOM.sheetResultsContainer.classList.add('hidden');
+  if (DOM.sheetPlanningContainer) DOM.sheetPlanningContainer.classList.remove('hidden');
+  if (DOM.sheetResultsContainer) DOM.sheetResultsContainer.classList.add('hidden');
   
-  MapController.clearRouteGraphics();
   renderRoutePoints();
 
   // Remove autosave route
@@ -1918,6 +2096,9 @@ function clearRoute() {
 
   // Hide map stats ticker
   if (DOM.mapStatsTicker) DOM.mapStatsTicker.classList.add('hidden');
+
+  // Restore "Routen finden" button
+  if (DOM.searchMapRoutesBtn) DOM.searchMapRoutesBtn.classList.remove('hidden');
 }
 
 /**
@@ -1941,6 +2122,7 @@ function exportGPXRoute() {
   a.href = url;
   a.download = `vialo_route_${Date.now()}.gpx`;
   document.body.appendChild(a);
+  a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
@@ -2283,6 +2465,7 @@ function renderSavedRoutes() {
 
       MapController.drawRoute(route.geojson, route.segments);
       updateRouteUI(route);
+      if (DOM.sidebar) DOM.sidebar.classList.remove('open');
     });
 
     // Delete button
@@ -2457,7 +2640,9 @@ function updateNavigationLogic(userPos) {
   // Check if off route (> 40 meters)
   if (minDistance > 40) {
     DOM.navDist.textContent = 'Off-Route';
+    DOM.navText.textContent = 'Abseits der Route';
     DOM.navIcon.setAttribute('data-lucide', 'alert-circle');
+    if (DOM.navRerouteCurrentPosBtn) DOM.navRerouteCurrentPosBtn.classList.remove('hidden');
     if (typeof lucide !== 'undefined') lucide.createIcons();
 
     if (State.autoReRoutingEnabled) {
@@ -2478,7 +2663,6 @@ function updateNavigationLogic(userPos) {
         triggerBackgroundReRoute(userPos, closestIndex, targetIndex);
       }
     } else {
-      DOM.navText.textContent = 'Bitte kehre auf den geplanten Weg zurück.';
       if (State.lastSpokenStepIndex !== -3) {
         speakInstruction("Du bist vom Weg abgekommen. Bitte kehre auf die Route zurück.");
         State.lastSpokenStepIndex = -3;
@@ -2487,6 +2671,8 @@ function updateNavigationLogic(userPos) {
     }
     return;
   }
+
+  if (DOM.navRerouteCurrentPosBtn) DOM.navRerouteCurrentPosBtn.classList.add('hidden');
 
   // 2. Match coordinate index with routing steps
   let currentStep = null;
@@ -2504,11 +2690,15 @@ function updateNavigationLogic(userPos) {
   }
 
   if (currentStep) {
+    // Translate instructions to natural German
+    const localizedCurrentText = translateInstructionToGerman(currentStep.instruction);
+    const localizedNextText = nextStep ? translateInstructionToGerman(nextStep.instruction) : '';
+
     // 3. New step initial voice announcement
     if (State.lastSpokenStepIndex !== currentStepIndex) {
       State.lastSpokenStepIndex = currentStepIndex;
       State.stepNearAnnounced = false;
-      speakInstruction(currentStep.instruction);
+      speakInstruction(localizedCurrentText);
       if (navigator.vibrate) navigator.vibrate(50);
     }
 
@@ -2525,7 +2715,7 @@ function updateNavigationLogic(userPos) {
         : `In ${Math.round(distToNext)} m`;
 
       DOM.navDist.textContent = distanceToNextText;
-      DOM.navText.textContent = currentStep.instruction;
+      DOM.navText.textContent = localizedCurrentText;
       
       // Determine Direction Icon
       const iconName = getNavigationIcon(currentStep.type);
@@ -2534,7 +2724,7 @@ function updateNavigationLogic(userPos) {
       // 4. Near-turn speech alert & haptic double-pulse (within 40 meters)
       if (distToNext <= 40 && !State.stepNearAnnounced) {
         State.stepNearAnnounced = true;
-        speakInstruction(`Jetzt: ${nextStep.instruction}`);
+        speakInstruction(`Jetzt: ${localizedNextText}`);
         if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
       }
     } else {
@@ -2547,6 +2737,28 @@ function updateNavigationLogic(userPos) {
         if (navigator.vibrate) navigator.vibrate([150, 100, 150, 100, 200]);
         State.lastSpokenStepIndex = -2; // lock destination spoken state
       }
+    }
+
+    // 5. Update Google Maps Style Bottom HUD Stats
+    let remainingMeters = 0;
+    for (let i = closestIndex; i < coords.length - 1; i++) {
+      remainingMeters += Geolocation.calculateDistance(coords[i][1], coords[i][0], coords[i+1][1], coords[i+1][0]);
+    }
+    const remainingKm = (remainingMeters / 1000).toFixed(1);
+    const avgSpeedKmh = State.activeProfile.includes('foot') ? 4.5 : 18;
+    const remainingHours = (remainingMeters / 1000) / avgSpeedKmh;
+    const remainingMinutes = Math.max(1, Math.round(remainingHours * 60));
+    
+    const now = new Date();
+    const etaDate = new Date(now.getTime() + remainingMinutes * 60000);
+    const etaHours = String(etaDate.getHours()).padStart(2, '0');
+    const etaMins = String(etaDate.getMinutes()).padStart(2, '0');
+
+    if (DOM.navHudEta) DOM.navHudEta.textContent = `${etaHours}:${etaMins}`;
+    if (DOM.navHudTime) DOM.navHudTime.textContent = remainingMinutes >= 60 ? `${Math.floor(remainingMinutes/60)} h ${remainingMinutes%60} min` : `${remainingMinutes} min`;
+    if (DOM.navHudDist) DOM.navHudDist.textContent = `${remainingKm} km`;
+    if (DOM.navHudEle && State.calculatedRoute.stats) {
+      DOM.navHudEle.textContent = `+${State.calculatedRoute.stats.elevationGain || 0} hm`;
     }
     
     // Update OLED dashboard values if save mode is active
@@ -2617,6 +2829,80 @@ document.addEventListener('visibilitychange', async () => {
 });
 
 /**
+ * Uses current GPS location as point 1 (Start) of the route and recalculates immediately
+ */
+async function startRouteFromCurrentLocation() {
+  if (!navigator.geolocation) {
+    alert('Standortbestimmung wird auf diesem Gerät nicht unterstützt.');
+    return;
+  }
+
+  // Visual feedback on button
+  if (DOM.navRerouteCurrentPosBtn) {
+    DOM.navRerouteCurrentPosBtn.innerHTML = `
+      <i data-lucide="loader-2" class="spin-icon" style="width: 13px; height: 13px;"></i>
+      <span>Ermittle Standort...</span>
+    `;
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+  }
+
+  navigator.geolocation.getCurrentPosition(
+    async (position) => {
+      const lat = position.coords.latitude;
+      const lon = position.coords.longitude;
+      const currentLoc = {
+        name: 'Mein Standort',
+        lat: lat,
+        lon: lon
+      };
+
+      // Set user position as the Start point (1. Punkt)
+      if (State.routePoints.length === 0) {
+        State.routePoints = [currentLoc];
+      } else if (State.routePoints.length === 1) {
+        State.routePoints = [currentLoc, State.routePoints[0]];
+      } else {
+        State.routePoints[0] = currentLoc;
+      }
+
+      MapController.setMarker('start', [lat, lon]);
+
+      updateSearchInputsFromPoints();
+      renderRoutePoints();
+
+      // Recalculate route with BRouter
+      await calculateAndDisplayRoute();
+
+      if (DOM.navRerouteCurrentPosBtn) {
+        DOM.navRerouteCurrentPosBtn.classList.add('hidden');
+        DOM.navRerouteCurrentPosBtn.innerHTML = `
+          <i data-lucide="navigation" style="width: 13px; height: 13px;"></i>
+          <span>Von hier starten</span>
+        `;
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+      }
+
+      MapController.map.panTo([lat, lon]);
+      if (State.isNavigating) {
+        updateNavigationInstructions(lat, lon);
+      }
+    },
+    (err) => {
+      console.error('GPS Standortfehler:', err);
+      alert('Aktueller Standort konnte nicht ermittelt werden. Bitte prüfe deine GPS-Berechtigung.');
+      if (DOM.navRerouteCurrentPosBtn) {
+        DOM.navRerouteCurrentPosBtn.innerHTML = `
+          <i data-lucide="navigation" style="width: 13px; height: 13px;"></i>
+          <span>Von hier starten</span>
+        `;
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+      }
+    },
+    { enableHighAccuracy: true, timeout: 8000 }
+  );
+}
+
+/**
  * Controls Starting / Stopping the GPS Tracking navigation or Simulator
  */
 function toggleNavigation() {
@@ -2630,15 +2916,36 @@ function toggleNavigation() {
 
     State.isNavigating = true;
     DOM.navBanner.classList.remove('hidden');
+    if (DOM.floatingSearchBar) DOM.floatingSearchBar.classList.add('search-hidden');
+
+    // Hide standard bottom sheet and show Google Maps Navigation Bottom HUD
+    if (DOM.bottomSheet) DOM.bottomSheet.classList.add('nav-hidden');
+    if (DOM.navBottomHud) DOM.navBottomHud.classList.remove('hidden');
+
+    // Initialize HUD stats from route
+    if (State.calculatedRoute && State.calculatedRoute.stats) {
+      const stats = State.calculatedRoute.stats;
+      const totalKm = stats.distance ? stats.distance.toFixed(1) : '0';
+      const avgSpeedKmh = State.activeProfile.includes('foot') ? 4.5 : 18;
+      const remainingMinutes = Math.max(1, Math.round((stats.distance / avgSpeedKmh) * 60));
+      
+      const now = new Date();
+      const etaDate = new Date(now.getTime() + remainingMinutes * 60000);
+      const etaHours = String(etaDate.getHours()).padStart(2, '0');
+      const etaMins = String(etaDate.getMinutes()).padStart(2, '0');
+
+      if (DOM.navHudEta) DOM.navHudEta.textContent = `${etaHours}:${etaMins}`;
+      if (DOM.navHudTime) DOM.navHudTime.textContent = remainingMinutes >= 60 ? `${Math.floor(remainingMinutes/60)} h ${remainingMinutes%60} min` : `${remainingMinutes} min`;
+      if (DOM.navHudDist) DOM.navHudDist.textContent = `${totalKm} km`;
+      if (DOM.navHudEle) DOM.navHudEle.textContent = `+${stats.elevationGain || 0} hm`;
+    }
+
     DOM.sheetActionBtn.textContent = 'Stopp';
     DOM.sheetActionBtn.classList.remove('btn-accent');
     DOM.sheetActionBtn.classList.add('btn-secondary');
 
     // Keep screen awake
     requestWakeLock();
-
-    // Snug fit the bottom sheet down to collapsed view so the banner and map are fully visible
-    DOM.bottomSheet.classList.remove('half-open', 'fully-open');
 
     const coords = State.calculatedRoute.coordinates;
     const isMobile = window.innerWidth <= 900 || ('ontouchstart' in window);
@@ -2680,10 +2987,17 @@ function stopNavigation() {
   // Release screen lock
   releaseWakeLock();
 
+  // Hide Nav Overlays & Restore Bottom Sheet
   DOM.navBanner.classList.add('hidden');
+  if (DOM.navBottomHud) DOM.navBottomHud.classList.add('hidden');
+  if (DOM.bottomSheet) DOM.bottomSheet.classList.remove('nav-hidden');
+  if (DOM.floatingSearchBar) DOM.floatingSearchBar.classList.remove('search-hidden');
+
   DOM.sheetActionBtn.textContent = 'Start';
   DOM.sheetActionBtn.classList.remove('btn-secondary');
   DOM.sheetActionBtn.classList.add('btn-accent');
+
+  speakInstruction("Navigation beendet.");
 
   speakInstruction("Navigation beendet.");
   if (navigator.vibrate) navigator.vibrate(150);
@@ -2979,33 +3293,20 @@ function registerServiceWorker() {
 }
 
 /**
- * Draws a premium, smooth elevation profile onto all route canvas elements (including clones)
- * @param {Array<Array>} coordinates GPS coordinate list [lon, lat, elevation]
+ * Draws the interactive, slope-colored elevation profile chart on canvas
  */
 function drawElevationProfile(coordinates, retryCount = 0) {
-  const canvases = document.querySelectorAll('#elevation-profile-canvas');
-  if (canvases.length === 0) return;
+  const canvas = document.getElementById('elevation-profile-canvas');
+  if (!canvas || !coordinates || coordinates.length === 0) return;
 
-  // Check if any canvas is currently hidden (0 dimensions) and retry when visible
-  let needsRetry = false;
-  canvases.forEach(canvas => {
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) {
-      needsRetry = true;
-    }
-  });
-
-  if (needsRetry && retryCount < 10) {
-    setTimeout(() => drawElevationProfile(coordinates, retryCount + 1), 150);
-    return;
-  }
+  canvas._elevationData = coordinates;
 
   // Filter coordinates with valid elevation (index 2)
   const data = coordinates
     .map((coord) => ({
       lon: coord[0],
       lat: coord[1],
-      ele: coord.length >= 3 && coord[2] !== null ? coord[2] : 0
+      ele: coord.length >= 3 && coord[2] !== null && !isNaN(coord[2]) ? coord[2] : 0
     }));
 
   if (data.length === 0) return;
@@ -3022,216 +3323,264 @@ function drawElevationProfile(coordinates, retryCount = 0) {
     dataPoints.push({ dist: cumulativeDist, ele: c2.ele, lat: c2.lat, lon: c2.lon });
   }
 
-  const maxDist = cumulativeDist;
+  // Dynamic adaptive slope smoothing based on route distance
+  const windowKm = Math.max(0.15, Math.min(1.5, (cumulativeDist || 1) * 0.004));
+  for (let i = 0; i < dataPoints.length; i++) {
+    const curDist = dataPoints[i].dist;
+    let prevIdx = i;
+    let nextIdx = i;
+    
+    while (prevIdx > 0 && (curDist - dataPoints[prevIdx].dist) < windowKm) prevIdx--;
+    while (nextIdx < dataPoints.length - 1 && (dataPoints[nextIdx].dist - curDist) < windowKm) nextIdx++;
+    
+    const dDiff = (dataPoints[nextIdx].dist - dataPoints[prevIdx].dist) * 1000;
+    const eDiff = dataPoints[nextIdx].ele - dataPoints[prevIdx].ele;
+    dataPoints[i].grade = dDiff > 10 ? (eDiff / dDiff) * 100 : 0;
+  }
+
+  const maxDist = cumulativeDist || 1;
   const elevations = dataPoints.map(d => d.ele);
-  const minEle = Math.min(...elevations);
-  const maxEle = Math.max(...elevations);
-  const eleRange = maxEle - minEle;
+  let minEle = Math.min(...elevations);
+  let maxEle = Math.max(...elevations);
+  let eleRange = maxEle - minEle;
+  if (eleRange < 10) {
+    minEle = Math.max(0, minEle - 20);
+    maxEle = minEle + 40;
+    eleRange = 40;
+  }
 
-  canvases.forEach(canvas => {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+  // Realistic outdoor grade color mapping (Red >6%, Orange >3%, Yellow >1.2%, Green flat, Cyan/Blue downhill)
+  function getGradeColor(grade) {
+    if (grade > 6) return '#EF4444';   // Rot (Steil >6%)
+    if (grade > 3) return '#F97316';   // Orange (Mäßig 3% - 6%)
+    if (grade > 1.2) return '#EAB308'; // Gelb (Leichte Steigung 1.2% - 3%)
+    if (grade >= -1.2) return '#10B981'; // Smaragdgrün (Flach -1.2% bis 1.2%)
+    if (grade >= -3.5) return '#06B6D4'; // Cyan (Sanft bergab)
+    return '#3B82F6';                  // Blau (Steil bergab <-3.5%)
+  }
 
-    let lastScrubIdx = -1;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
 
-    function render(hoverIdx = -1) {
-      const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * window.devicePixelRatio;
-      canvas.height = rect.height * window.devicePixelRatio;
-      ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+  function render(hoverIdx = -1) {
+    const rect = canvas.getBoundingClientRect();
+    const parentW = canvas.parentElement ? canvas.parentElement.clientWidth : 0;
+    const w = rect.width > 0 ? rect.width : (parentW > 0 ? parentW : 320);
+    const h = rect.height > 0 ? rect.height : 110;
 
-      const w = rect.width;
-      const h = rect.height;
-      ctx.clearRect(0, 0, w, h);
+    canvas.width = w * window.devicePixelRatio;
+    canvas.height = h * window.devicePixelRatio;
+    ctx.setTransform(window.devicePixelRatio, 0, 0, window.devicePixelRatio, 0, 0);
 
-      const paddingLeft = 32;
-      const paddingRight = 10;
-      const paddingTop = 12;
-      const paddingBottom = 18;
+    ctx.clearRect(0, 0, w, h);
 
-      const chartW = w - paddingLeft - paddingRight;
-      const chartH = h - paddingTop - paddingBottom;
+    const paddingLeft = 36;
+    const paddingRight = 12;
+    const paddingTop = 12;
+    const paddingBottom = 20;
 
-      // Draw horizontal grid lines (elevation)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 1;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
-      ctx.font = '9px sans-serif';
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
+    const chartW = Math.max(10, w - paddingLeft - paddingRight);
+    const chartH = Math.max(10, h - paddingTop - paddingBottom);
 
-      const gridCount = 3;
-      for (let i = 0; i <= gridCount; i++) {
-        const val = minEle + (eleRange * (i / gridCount));
-        const y = paddingTop + chartH - (chartH * (i / gridCount));
-        
-        ctx.beginPath();
-        ctx.moveTo(paddingLeft, y);
-        ctx.lineTo(w - paddingRight, y);
-        ctx.stroke();
+    // Draw horizontal grid lines (elevation)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+    ctx.font = '9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
 
-        ctx.fillText(Math.round(val) + 'm', paddingLeft - 6, y);
-      }
-
-      // Draw vertical grid lines (distance labels in km)
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      const distGridCount = 4;
-      for (let i = 0; i <= distGridCount; i++) {
-        const val = (maxDist * (i / distGridCount));
-        const x = paddingLeft + (chartW * (i / distGridCount));
-
-        ctx.beginPath();
-        ctx.moveTo(x, paddingTop);
-        ctx.lineTo(x, paddingTop + chartH);
-        ctx.stroke();
-
-        ctx.fillText(val.toFixed(1) + ' km', x, paddingTop + chartH + 4);
-      }
-
-      // Area Gradient Fill
+    const gridCount = 3;
+    for (let i = 0; i <= gridCount; i++) {
+      const val = minEle + (eleRange * (i / gridCount));
+      const y = paddingTop + chartH - (chartH * (i / gridCount));
+      
       ctx.beginPath();
-      ctx.moveTo(paddingLeft, paddingTop + chartH);
-
-      dataPoints.forEach(pt => {
-        const x = paddingLeft + (chartW * (pt.dist / (maxDist || 1)));
-        const yNorm = eleRange > 0 ? (pt.ele - minEle) / eleRange : 0.5;
-        const y = paddingTop + chartH - (chartH * yNorm);
-        ctx.lineTo(x, y);
-      });
-
-      ctx.lineTo(paddingLeft + chartW, paddingTop + chartH);
-      ctx.closePath();
-
-      const areaGrad = ctx.createLinearGradient(0, paddingTop, 0, paddingTop + chartH);
-      areaGrad.addColorStop(0, 'rgba(171, 193, 173, 0.35)'); // Primary color matching (#ABC1AD)
-      areaGrad.addColorStop(1, 'rgba(171, 193, 173, 0.00)');
-      ctx.fillStyle = areaGrad;
-      ctx.fill();
-
-      // Spline/Path Line
-      ctx.beginPath();
-      dataPoints.forEach((pt, idx) => {
-        const x = paddingLeft + (chartW * (pt.dist / (maxDist || 1)));
-        const yNorm = eleRange > 0 ? (pt.ele - minEle) / eleRange : 0.5;
-        const y = paddingTop + chartH - (chartH * yNorm);
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-
-      ctx.strokeStyle = '#ABC1AD'; // Primary color matching
-      ctx.lineWidth = 2;
+      ctx.moveTo(paddingLeft, y);
+      ctx.lineTo(w - paddingRight, y);
       ctx.stroke();
 
-      // Draw weather overlays on the chart
-      if (State.routeWeatherForecast && State.routeWeatherForecast.length > 0) {
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
-
-        State.routeWeatherForecast.forEach(f => {
-          const distKm = f.distMeters / 1000;
-          const x = paddingLeft + (chartW * (distKm / (maxDist || 1)));
-          
-          // Draw a small dashed vertical line down to the profile
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-          ctx.setLineDash([2, 2]);
-          ctx.beginPath();
-          ctx.moveTo(x, paddingTop + 2);
-          ctx.lineTo(x, paddingTop + chartH);
-          ctx.stroke();
-          ctx.setLineDash([]); // restore solid lines
-
-          // Get weather emoji symbol
-          let emoji = '☀️';
-          if (f.code >= 1 && f.code <= 3) emoji = '☁️';
-          else if (f.code >= 45 && f.code <= 48) emoji = '🌫️';
-          else if ((f.code >= 51 && f.code <= 67) || (f.code >= 80 && f.code <= 82)) emoji = '🌧️';
-          else if (f.code >= 71 && f.code <= 86) emoji = '❄️';
-          else if (f.code >= 95) emoji = '⛈️';
-
-          // Draw emoji slightly offset from the top
-          ctx.font = '11px sans-serif';
-          ctx.fillText(emoji, x, paddingTop + 8);
-          
-          // Draw temperature text below emoji
-          ctx.font = 'bold 8px sans-serif';
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-          ctx.fillText(`${Math.round(f.temp)}°`, x, paddingTop + 20);
-        });
-      }
-
-      // Draw vertical indicator line & tooltip on hover/scrub
-      if (hoverIdx >= 0 && hoverIdx < dataPoints.length) {
-        const pt = dataPoints[hoverIdx];
-        const x = paddingLeft + (chartW * (pt.dist / (maxDist || 1)));
-        const yNorm = eleRange > 0 ? (pt.ele - minEle) / eleRange : 0.5;
-        const y = paddingTop + chartH - (chartH * yNorm);
-
-        // Vertical Guide line
-        ctx.strokeStyle = 'var(--color-primary)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(x, paddingTop);
-        ctx.lineTo(x, paddingTop + chartH);
-        ctx.stroke();
-
-        // Guide dot on spline
-        ctx.fillStyle = 'var(--color-primary)';
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(x, y, 5, 0, 2 * Math.PI);
-        ctx.fill();
-        ctx.stroke();
-
-        // Render Tooltip Box on Canvas
-        const tooltipText = `${pt.dist.toFixed(1)} km | ${Math.round(pt.ele)} m`;
-        ctx.font = 'bold 9px sans-serif';
-        const textWidth = ctx.measureText(tooltipText).width;
-        const boxW = textWidth + 12;
-        const boxH = 18;
-        let boxX = x - boxW / 2;
-        let boxY = y - boxH - 8;
-
-        // Constraint checking inside canvas bounds
-        if (boxX < paddingLeft) boxX = paddingLeft;
-        if (boxX + boxW > w - paddingRight) boxX = w - paddingRight - boxW;
-        if (boxY < paddingTop) boxY = y + 8; // flip below dot if too high
-
-        ctx.fillStyle = 'rgba(18, 18, 18, 0.85)';
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(boxX, boxY, boxW, boxH, 4);
-        else ctx.rect(boxX, boxY, boxW, boxH);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(tooltipText, boxX + boxW / 2, boxY + boxH / 2);
-      }
+      ctx.fillText(Math.round(val) + 'm', paddingLeft - 6, y);
     }
 
-    // Draw initially
-    render(-1);
+    // Draw vertical grid lines (distance in km)
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    const distGridCount = 4;
+    for (let i = 0; i <= distGridCount; i++) {
+      const val = (maxDist * (i / distGridCount));
+      const x = paddingLeft + (chartW * (i / distGridCount));
 
-    // Mouse and Touch Interaction
+      ctx.beginPath();
+      ctx.moveTo(x, paddingTop);
+      ctx.lineTo(x, paddingTop + chartH);
+      ctx.stroke();
+
+      ctx.fillText(val.toFixed(1) + ' km', x, paddingTop + chartH + 4);
+    }
+
+    // Area Gradient Fill underneath
+    ctx.beginPath();
+    ctx.moveTo(paddingLeft, paddingTop + chartH);
+
+    dataPoints.forEach(pt => {
+      const x = paddingLeft + (chartW * (pt.dist / maxDist));
+      const yNorm = eleRange > 0 ? (pt.ele - minEle) / eleRange : 0.5;
+      const y = paddingTop + chartH - (chartH * yNorm);
+      ctx.lineTo(x, y);
+    });
+
+    ctx.lineTo(paddingLeft + chartW, paddingTop + chartH);
+    ctx.closePath();
+
+    const areaGrad = ctx.createLinearGradient(0, paddingTop, 0, paddingTop + chartH);
+    areaGrad.addColorStop(0, 'rgba(16, 185, 129, 0.20)');
+    areaGrad.addColorStop(1, 'rgba(16, 185, 129, 0.00)');
+    ctx.fillStyle = areaGrad;
+    ctx.fill();
+
+    // High-density horizontal gradient along the chart width
+    const lineGrad = ctx.createLinearGradient(paddingLeft, 0, paddingLeft + chartW, 0);
+    const sampleSteps = Math.min(250, dataPoints.length);
+    for (let s = 0; s <= sampleSteps; s++) {
+      const ratio = s / sampleSteps;
+      const targetDist = ratio * maxDist;
+      let closestPt = dataPoints[0];
+      for (let p of dataPoints) {
+        if (p.dist >= targetDist) {
+          closestPt = p;
+          break;
+        }
+      }
+      lineGrad.addColorStop(Math.max(0, Math.min(1, ratio)), getGradeColor(closestPt.grade));
+    }
+
+    // Draw single continuous smooth path
+    ctx.beginPath();
+    dataPoints.forEach((pt, idx) => {
+      const x = paddingLeft + (chartW * (pt.dist / maxDist));
+      const yNorm = eleRange > 0 ? (pt.ele - minEle) / eleRange : 0.5;
+      const y = paddingTop + chartH - (chartH * yNorm);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+
+    ctx.strokeStyle = lineGrad;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Draw weather overlays on the chart
+    if (State.routeWeatherForecast && State.routeWeatherForecast.length > 0) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+
+      State.routeWeatherForecast.forEach(f => {
+        const distKm = f.distMeters / 1000;
+        const x = paddingLeft + (chartW * (distKm / maxDist));
+        
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(x, paddingTop + 2);
+        ctx.lineTo(x, paddingTop + chartH);
+        ctx.stroke();
+        ctx.setLineDash([]); // restore solid lines
+
+        let emoji = '☀️';
+        if (f.code >= 1 && f.code <= 3) emoji = '☁️';
+        else if (f.code >= 45 && f.code <= 48) emoji = '🌫️';
+        else if ((f.code >= 51 && f.code <= 67) || (f.code >= 80 && f.code <= 82)) emoji = '🌧️';
+        else if (f.code >= 71 && f.code <= 86) emoji = '❄️';
+        else if (f.code >= 95) emoji = '⛈️';
+
+        ctx.font = '11px sans-serif';
+        ctx.fillText(emoji, x, paddingTop + 8);
+        
+        ctx.font = 'bold 8px sans-serif';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+        ctx.fillText(`${Math.round(f.temp)}°`, x, paddingTop + 20);
+      });
+    }
+
+    // Draw vertical indicator line & tooltip on hover/scrub
+    if (hoverIdx >= 0 && hoverIdx < dataPoints.length) {
+      const pt = dataPoints[hoverIdx];
+      const x = paddingLeft + (chartW * (pt.dist / maxDist));
+      const yNorm = eleRange > 0 ? (pt.ele - minEle) / eleRange : 0.5;
+      const y = paddingTop + chartH - (chartH * yNorm);
+
+      // Vertical Guide line
+      ctx.strokeStyle = 'var(--color-primary)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, paddingTop);
+      ctx.lineTo(x, paddingTop + chartH);
+      ctx.stroke();
+
+      // Guide dot on spline
+      const ptColor = getGradeColor(pt.grade);
+      ctx.fillStyle = ptColor;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, 5, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.stroke();
+
+      // Render Tooltip Box on Canvas
+      const gradeStr = `${pt.grade >= 0 ? '+' : ''}${pt.grade.toFixed(1)}%`;
+      const tooltipText = `${pt.dist.toFixed(1)} km | ${Math.round(pt.ele)} m | ${gradeStr}`;
+      ctx.font = 'bold 9px sans-serif';
+      const textWidth = ctx.measureText(tooltipText).width;
+      const boxW = textWidth + 12;
+      const boxH = 18;
+      let boxX = x - boxW / 2;
+      let boxY = y - boxH - 8;
+
+      if (boxX < paddingLeft) boxX = paddingLeft;
+      if (boxX + boxW > w - paddingRight) boxX = w - paddingRight - boxW;
+      if (boxY < paddingTop) boxY = y + 8;
+
+      ctx.fillStyle = 'rgba(18, 18, 18, 0.85)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(boxX, boxY, boxW, boxH, 4);
+      else ctx.rect(boxX, boxY, boxW, boxH);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tooltipText, boxX + boxW / 2, boxY + boxH / 2);
+    }
+  }
+
+  // Draw initially
+  render(-1);
+
+  // Setup interaction listeners once
+  if (!canvas._listenersAttached) {
+    canvas._listenersAttached = true;
+    let lastScrubIdx = -1;
+
     function handleScrub(e) {
+      if (!canvas._elevationData) return;
       const rect = canvas.getBoundingClientRect();
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
       const x = clientX - rect.left;
 
-      const paddingLeft = 32;
-      const paddingRight = 10;
+      const paddingLeft = 36;
+      const paddingRight = 12;
       const chartW = rect.width - paddingLeft - paddingRight;
 
       const ratio = Math.max(0, Math.min(1, (x - paddingLeft) / chartW));
       const targetDist = ratio * maxDist;
 
-      // Binary search closest point
       let closestIdx = 0;
       let minDiff = Infinity;
       for (let i = 0; i < dataPoints.length; i++) {
@@ -3244,11 +3593,9 @@ function drawElevationProfile(coordinates, retryCount = 0) {
 
       render(closestIdx);
 
-      // Draw marker on Leaflet map
       const pt = dataPoints[closestIdx];
       MapController.updateScrubbingMarker([pt.lat, pt.lon]);
 
-      // Subtle vibration feedback on scrubbing to new points
       if (closestIdx !== lastScrubIdx) {
         if (navigator.vibrate) navigator.vibrate(5);
         lastScrubIdx = closestIdx;
@@ -3265,366 +3612,14 @@ function drawElevationProfile(coordinates, retryCount = 0) {
     canvas.addEventListener('touchmove', handleScrub, { passive: true });
     canvas.addEventListener('mouseleave', clearScrub);
     canvas.addEventListener('touchend', clearScrub);
-  });
-}
 
-/**
- * Initialisiert das MagicTrack AI Modal, Event Listener und Slider-Dynamik
- */
-function initMagicTrack() {
-  if (!DOM.magicTrackBtn) return;
-
-  // Hilfsfunktion: Formatierung der Slider-Dauer in Std/Min
-  const formatTime = (mins) => {
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    return h > 0 ? `${h}:${m.toString().padStart(2, '0')} Std` : `${m} Min`;
-  };
-
-  // Hilfsfunktion: Update der Slider-Tracks
-  const updateSliderTrack = (minEl, maxEl, trackEl, valEl, type) => {
-    let minVal = parseInt(minEl.value);
-    let maxVal = parseInt(maxEl.value);
-
-    if (minVal > maxVal) {
-      if (document.activeElement === minEl) {
-        maxEl.value = minVal;
-        maxVal = minVal;
-      } else {
-        minEl.value = maxVal;
-        minVal = maxVal;
+    // Auto re-render on resize
+    const ro = new ResizeObserver(() => {
+      if (canvas._elevationData) {
+        render(-1);
       }
-    }
-
-    if (type === 'length') {
-      valEl.textContent = `${minVal} - ${maxVal} km`;
-    } else {
-      valEl.textContent = `${formatTime(minVal)} - ${formatTime(maxVal)}`;
-    }
-
-    const minPercent = ((minVal - minEl.min) / (minEl.max - minEl.min)) * 100;
-    const maxPercent = ((maxVal - minEl.min) / (minEl.max - minEl.min)) * 100;
-    trackEl.style.background = `linear-gradient(to right, rgba(255, 255, 255, 0.1) ${minPercent}%, var(--color-primary) ${minPercent}%, var(--color-primary) ${maxPercent}%, rgba(255, 255, 255, 0.1) ${maxPercent}%)`;
-  };
-
-  // Event Listener für Dual-Slider (Länge)
-  if (DOM.magicLengthMin && DOM.magicLengthMax) {
-    const updateLength = () => updateSliderTrack(DOM.magicLengthMin, DOM.magicLengthMax, DOM.magicLengthTrack, DOM.magicLengthVal, 'length');
-    DOM.magicLengthMin.addEventListener('input', updateLength);
-    DOM.magicLengthMax.addEventListener('input', updateLength);
-    updateLength(); // Initialer Aufruf
-  }
-
-  // Event Listener für Dual-Slider (Dauer)
-  if (DOM.magicTimeMin && DOM.magicTimeMax) {
-    const updateTime = () => updateSliderTrack(DOM.magicTimeMin, DOM.magicTimeMax, DOM.magicTimeTrack, DOM.magicTimeVal, 'time');
-    DOM.magicTimeMin.addEventListener('input', updateTime);
-    DOM.magicTimeMax.addEventListener('input', updateTime);
-    updateTime(); // Initialer Aufruf
-  }
-
-  // Modal öffnen
-  DOM.magicTrackBtn.addEventListener('click', () => {
-    DOM.magicTrackModal.classList.remove('hidden');
-    
-    // UI-Zustand zurücksetzen
-    DOM.magicInputState.classList.remove('hidden');
-    DOM.magicLoadingState.classList.add('hidden');
-    DOM.magicResultState.classList.add('hidden');
-    DOM.magicGpsStatus.textContent = '';
-
-    // Falls bereits Startpunkt in Hauptanwendung gesetzt, übernehmen
-    if (State.routePoints.length > 0) {
-      DOM.magicStartInput.value = State.routePoints[0].name;
-      State.magicStartCoord = { ...State.routePoints[0] };
-    } else {
-      DOM.magicStartInput.value = '';
-      State.magicStartCoord = null;
-    }
-  });
-
-  // Modal schließen
-  DOM.closeMagicModalBtn.addEventListener('click', () => {
-    DOM.magicTrackModal.classList.add('hidden');
-  });
-
-  // Schließen bei Klick außerhalb der Modal-Card
-  DOM.magicTrackModal.addEventListener('click', (e) => {
-    if (e.target === DOM.magicTrackModal) {
-      DOM.magicTrackModal.classList.add('hidden');
-    }
-  });
-
-  // GPS Standortbestimmung im Modal
-  DOM.magicGpsBtn.addEventListener('click', () => {
-    if (!navigator.geolocation) {
-      DOM.magicGpsStatus.textContent = 'GPS nicht unterstützt';
-      DOM.magicGpsStatus.style.color = '#ef4444';
-      return;
-    }
-
-    DOM.magicGpsStatus.textContent = 'Ermittle Standort...';
-    DOM.magicGpsStatus.style.color = 'var(--text-muted)';
-
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        const lat = position.coords.latitude;
-        const lon = position.coords.longitude;
-        DOM.magicGpsStatus.textContent = 'Suche Adresse...';
-
-        const address = await Routing.reverseGeocode(lat, lon);
-        DOM.magicStartInput.value = address;
-        State.magicStartCoord = {
-          name: address,
-          lat: lat,
-          lon: lon
-        };
-        DOM.magicGpsStatus.textContent = 'Standort erfolgreich erfasst';
-        DOM.magicGpsStatus.style.color = 'var(--color-primary)';
-      },
-      (error) => {
-        console.error('GPS Modal Error:', error);
-        DOM.magicGpsStatus.textContent = 'GPS-Ortung fehlgeschlagen';
-        DOM.magicGpsStatus.style.color = '#ef4444';
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
-  });
-    // KI-Routen-Generierung
-  DOM.magicGenerateBtn.addEventListener('click', async () => {
-    const startText = DOM.magicStartInput.value.trim();
-    if (!startText) {
-      DOM.magicStartInput.focus();
-      return;
-    }
-
-    // Lade-Zustand aktivieren
-    DOM.magicInputState.classList.add('hidden');
-    DOM.magicLoadingState.classList.remove('hidden');
-    DOM.magicResultState.classList.add('hidden');
-
-    DOM.magicStep1.className = 'loading-step active';
-    DOM.magicStep2.className = 'loading-step';
-    DOM.magicStep3.className = 'loading-step';
-    DOM.magicLoadingTitle.textContent = 'MagicTrack läuft...';
-    DOM.magicLoadingDesc.textContent = 'Die KI webt deine perfekte Route zusammen.';
-
-    try {
-      // 1. Startkoordinaten validieren / geokodieren falls nötig
-      if (!State.magicStartCoord || State.magicStartCoord.name !== startText) {
-        DOM.magicLoadingDesc.textContent = 'Geokodiere Startort...';
-        const searchRes = await Routing.searchAddress(startText);
-        if (searchRes && searchRes.length > 0) {
-          State.magicStartCoord = {
-            name: searchRes[0].name,
-            lat: searchRes[0].lat,
-            lon: searchRes[0].lon
-          };
-        } else {
-          throw new Error('Startort konnte nicht geokodiert werden. Bitte gebe einen gültigen Ort an.');
-        }
-      }
-
-      // 2. POI-Vorabfrage (Overpass API)
-      DOM.magicLoadingDesc.textContent = 'Suche reale POIs im Umkreis...';
-      const lengthMax = parseInt(DOM.magicLengthMax.value) || 15;
-      const radius = Math.min(25000, Math.max(5000, (lengthMax * 1000) / 2));
-      const freeText = DOM.magicFreeText.value.trim();
-
-      const poiCandidates = await Overpass.getPOIsAround(
-        State.magicStartCoord.lat,
-        State.magicStartCoord.lon,
-        radius,
-        freeText
-      );
-
-      // 3. Gemini-API aufrufen (Schritt 1)
-      DOM.magicStep1.className = 'loading-step';
-      DOM.magicStep2.className = 'loading-step active';
-      DOM.magicLoadingDesc.textContent = 'Rufe Gemini-API auf...';
-
-      const lengthMin = parseInt(DOM.magicLengthMin.value);
-      const timeMin = parseInt(DOM.magicTimeMin.value);
-      const timeMax = parseInt(DOM.magicTimeMax.value);
-      const effort = DOM.magicEffortSelect.value;
-      const currentProfile = State.activeProfile === 'foot-hiking' ? 'hiking' : 'trekking';
-
-      let routeData = await Routing.generateMagicTrackRoute({
-        lengthMin,
-        lengthMax,
-        timeMin,
-        timeMax,
-        effort,
-        startLocation: State.magicStartCoord.name,
-        startLat: State.magicStartCoord.lat,
-        startLon: State.magicStartCoord.lon,
-        profile: currentProfile,
-        freeText,
-        poiCandidates
-      });
-
-      // 4. BRouter-Route berechnen (Schritt 3)
-      DOM.magicStep2.className = 'loading-step';
-      DOM.magicStep3.className = 'loading-step active';
-      DOM.magicLoadingDesc.textContent = 'Berechne ideale Wegführung...';
-
-      const points = [];
-      const semanticWaypoints = routeData.semantic_waypoints || [];
-
-      semanticWaypoints.forEach(wp => {
-        if (wp.lat && wp.lon) {
-          points.push({
-            name: wp.name,
-            lat: parseFloat(wp.lat),
-            lon: parseFloat(wp.lon),
-            description: wp.description || ''
-          });
-        }
-      });
-
-      // Falls keine gültigen Punkte zurückgegeben wurden, Fallback
-      if (points.length < 2) {
-        points.push(State.magicStartCoord);
-        if (poiCandidates.length > 0) {
-          points.push(poiCandidates[0]);
-        }
-        points.push(State.magicStartCoord);
-      }
-
-      const resolvedProfile = routeData.brouter_profile || (State.activeProfile === 'foot-hiking' ? 'hiking' : 'trekking');
-      const finalRoute = await Routing.getRoute(
-        points,
-        resolvedProfile,
-        State.routingEngine,
-        State.apiKey,
-        State.brouterOptions
-      );
-
-      // Ergebnis speichern
-      State.magicResult = {
-        route: finalRoute,
-        points: points,
-        reply: routeData.chat_reply
-      };
-
-      // Ergebnis anzeigen
-      DOM.magicLoadingState.classList.add('hidden');
-      DOM.magicResultState.classList.remove('hidden');
-
-      DOM.magicResultReply.textContent = routeData.chat_reply;
-
-      // Liste der Wegpunkte rendern
-      DOM.magicResultWaypoints.innerHTML = '';
-      points.forEach((pt, idx) => {
-        // Ignoriere den letzten doppelten Zielpunkt in der UI-Liste, falls Start und Ziel identisch sind
-        if (idx === points.length - 1 && idx > 0 && pt.lat === points[0].lat && pt.lon === points[0].lon) {
-          return;
-        }
-
-        const shortName = pt.name.split(',')[0];
-        const item = document.createElement('div');
-        item.style.display = 'flex';
-        item.style.alignItems = 'center';
-        item.style.gap = '8px';
-        item.style.padding = '6px 0';
-        item.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
-
-        const isStart = idx === 0;
-        let badgeColor = 'var(--text-dimmed)';
-        let label = `${idx + 1}`;
-        if (isStart) {
-          badgeColor = 'var(--color-secondary)';
-          label = 'Start';
-        }
-
-        item.innerHTML = `
-          <span class="badge" style="background-color: ${badgeColor}; color: #121214; font-size: 0.65rem; padding: 2px 5px; border-radius: 4px; font-weight: bold; width: 34px; text-align: center; display: inline-block; flex-shrink: 0;">${label}</span>
-          <div style="display: flex; flex-direction: column; min-width: 0; flex-grow: 1;">
-            <span style="font-size: 0.84rem; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600;">${shortName}</span>
-            ${pt.description ? `<span style="font-size: 0.72rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${pt.description}</span>` : ''}
-          </div>
-        `;
-        DOM.magicResultWaypoints.appendChild(item);
-      });
-
-      // Ein letztes Badge für das Ziel anzeigen, um die Schleife zu verdeutlichen
-      if (points.length > 1) {
-        const item = document.createElement('div');
-        item.style.display = 'flex';
-        item.style.alignItems = 'center';
-        item.style.gap = '8px';
-        item.style.padding = '6px 0';
-        item.innerHTML = `
-          <span class="badge" style="background-color: var(--color-primary); color: #121214; font-size: 0.65rem; padding: 2px 5px; border-radius: 4px; font-weight: bold; width: 34px; text-align: center; display: inline-block; flex-shrink: 0;">Ziel</span>
-          <div style="display: flex; flex-direction: column; min-width: 0; flex-grow: 1;">
-            <span style="font-size: 0.84rem; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600;">${points[0].name.split(',')[0]}</span>
-            <span style="font-size: 0.72rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Zielort</span>
-          </div>
-        `;
-        DOM.magicResultWaypoints.appendChild(item);
-      }
-
-      lucide.createIcons();
-
-    } catch (err) {
-      console.error('MagicTrack Error:', err);
-      alert('Fehler bei der Generierung: ' + err.message);
-      
-      // Zurück zum Eingabezustand
-      DOM.magicLoadingState.classList.add('hidden');
-      DOM.magicInputState.classList.remove('hidden');
-    }
-  });
-
-  // Route auf Karte anwenden
-  DOM.magicResultApplyBtn.addEventListener('click', () => {
-    if (!State.magicResult) return;
-
-    DOM.magicTrackModal.classList.add('hidden');
-
-    // 1. State-Variablen anpassen
-    State.routePoints = [...State.magicResult.points];
-    State.calculatedRoute = State.magicResult.route;
-
-    // 2. UI-Eingabefelder und Listen synchronisieren
-    updateSearchInputsFromPoints();
-    renderRoutePoints();
-
-    // 3. Route auf Karte zeichnen und einpassen
-    MapController.drawRoute(State.magicResult.route.geojson, State.magicResult.route.segments);
-    
-    // 4. Statistiken in Sidebar und Mobile Sheet rendern
-    updateRouteUI(State.magicResult.route);
-
-    // 5. Automatisch im Speicher/Verlauf ablegen
-    saveRouteToHistory(State.magicResult.route);
-  });
-
-  // Zurück zur Parametereingabe
-  DOM.magicResultEditBtn.addEventListener('click', () => {
-    DOM.magicResultState.classList.add('hidden');
-    DOM.magicInputState.classList.remove('hidden');
-  });
-}
-
-/**
- * Erstellt Mock-Daten für die Routengenerierung im lokalen Modus
- */
-function getMockRouteData(startText, activeProfile) {
-  const city = startText.split(',')[0].trim();
-  const isHiking = activeProfile === 'foot-hiking';
-  if (isHiking) {
-    return {
-      "chat_reply": `Hier ist ein lokaler Wandervorschlag rund um "${city}". Die Route führt dich durch schöne Naturpfade und Aussichtspunkte der Region.`,
-      "brouter_profile": "hiking",
-      "semantic_waypoints": [startText, `Aussichtspunkt, ${city}`, `Waldweg, ${city}`, `Park, ${city}`, startText]
-    };
-  } else {
-    return {
-      "chat_reply": `Ich habe eine tolle Radroute ab "${city}" zusammengestellt. Wir fahren durch verkehrsarme Straßen und Radwege der Gegend.`,
-      "brouter_profile": "trekking",
-      "semantic_waypoints": [startText, `Rathaus, ${city}`, `See, ${city}`, `Flussweg, ${city}`, startText]
-    };
+    });
+    ro.observe(canvas.parentElement || canvas);
   }
 }
 
@@ -3640,44 +3635,64 @@ function initOfflineMaps() {
     MapController.drawCachedZones(zones);
   });
 
+  const openDownloadMode = () => {
+    if (DOM.sidebar) DOM.sidebar.classList.remove('open');
+    if (DOM.bottomSheet) DOM.bottomSheet.classList.add('nav-hidden');
+    if (DOM.floatingSearchBar) DOM.floatingSearchBar.classList.add('search-hidden');
+    const searchBtn = document.getElementById('search-map-routes-btn');
+    if (searchBtn) searchBtn.classList.add('hidden');
+    if (DOM.mapUndoBtn) DOM.mapUndoBtn.classList.add('hidden');
+
+    if (DOM.offlineDownloadPanel) {
+      DOM.offlineDownloadPanel.classList.remove('hidden');
+      MapController.showOfflineDownloadZone((radiusKm) => {
+        const estMb = Math.max(2, Math.round(radiusKm * radiusKm * 0.72));
+        const badge = DOM.offlineDownloadPanel.querySelector('.size-estimate-badge span');
+        if (badge) {
+          badge.textContent = `Bereich: ~${radiusKm.toFixed(1)} km Radius (ca. ${estMb} MB)`;
+        }
+      });
+      if (navigator.vibrate) navigator.vibrate(50);
+    }
+  };
+
+  const closeDownloadMode = () => {
+    if (DOM.offlineDownloadPanel) DOM.offlineDownloadPanel.classList.add('hidden');
+    MapController.hideOfflineDownloadZone();
+    if (!State.isNavigating) {
+      if (DOM.bottomSheet) DOM.bottomSheet.classList.remove('nav-hidden');
+      if (DOM.floatingSearchBar) DOM.floatingSearchBar.classList.remove('search-hidden');
+      const searchBtn = document.getElementById('search-map-routes-btn');
+      if (searchBtn) searchBtn.classList.remove('hidden');
+    }
+  };
+
   // Bind "Offline-Karten" click inside the Sidebar
   if (DOM.offlineMapsBtn) {
-    DOM.offlineMapsBtn.addEventListener('click', () => {
-      // Toggle sidebar closed to show the map & floating control card
-      if (DOM.sidebar) DOM.sidebar.classList.remove('open');
-      
-      // Open selector circle and download floating panel
-      if (DOM.offlineDownloadPanel) {
-        DOM.offlineDownloadPanel.classList.remove('hidden');
-        MapController.showOfflineDownloadZone();
-        if (navigator.vibrate) navigator.vibrate(50);
-      }
-    });
+    DOM.offlineMapsBtn.addEventListener('click', openDownloadMode);
   }
 
   // Bind floating card downloader close button
   if (DOM.closeOfflineDownloadBtn) {
-    DOM.closeOfflineDownloadBtn.addEventListener('click', () => {
-      if (DOM.offlineDownloadPanel) DOM.offlineDownloadPanel.classList.add('hidden');
-      MapController.hideOfflineDownloadZone();
-    });
+    DOM.closeOfflineDownloadBtn.addEventListener('click', closeDownloadMode);
   }
 
   // Bind floating card downloader start button
   if (DOM.startTileDownloadBtn) {
     DOM.startTileDownloadBtn.addEventListener('click', () => {
-      startOfflineDownload();
+      startOfflineDownload(closeDownloadMode);
     });
   }
 }
 
-async function startOfflineDownload() {
+async function startOfflineDownload(onCompleteCallback) {
   if (isDownloadingTiles) return;
 
   const center = MapController.map.getCenter();
   const lat = center.lat;
   const lng = center.lng;
-  const radiusKm = 5; // 5 km fixed radius select
+  // Dynamic radius from current map zoom, hard capped at 30 km max
+  const radiusKm = MapController.getOfflineDownloadRadiusKm();
 
   const tasks = [];
   const minZoom = 10;
@@ -3790,10 +3805,9 @@ async function startOfflineDownload() {
   const updatedZones = await OpfsTileStore.saveCachedZone(lat, lng, radiusKm);
   MapController.drawCachedZones(updatedZones);
 
-  DOM.offlineDownloadPanel.classList.add('hidden');
-  MapController.hideOfflineDownloadZone();
+  if (onCompleteCallback) onCompleteCallback();
 
-  alert(`Download abgeschlossen! ${downloadedCount - errorCount} von ${totalTiles} Kacheln erfolgreich im Offline-Speicher (OPFS) gesichert.`);
+  alert(`Download abgeschlossen! ${downloadedCount - errorCount} von ${totalTiles} Kacheln (${radiusKm.toFixed(1)} km Radius) erfolgreich im Offline-Speicher (OPFS) gesichert.`);
 }
 
 /**
@@ -3801,15 +3815,27 @@ async function startOfflineDownload() {
  */
 function toggleOledSaveMode(activate) {
   State.oledSaveModeActive = activate;
+  const metaTheme = document.querySelector('meta[name="theme-color"]') || document.getElementById('meta-theme-color');
   if (activate) {
     if (DOM.oledSaveScreen) DOM.oledSaveScreen.classList.remove('hidden');
-    // Stop Leaflet rendering animations or centering
-    // Force a re-run of navigation logic to render values immediately
+    if (metaTheme) metaTheme.setAttribute('content', '#000000');
+    document.documentElement.style.backgroundColor = '#000000';
+    document.body.style.backgroundColor = '#000000';
+
+    // Draw vector track immediately
+    if (State.calculatedRoute && State.calculatedRoute.coordinates) {
+      const userCoords = State.lastUserPosition ? [State.lastUserPosition.lng, State.lastUserPosition.lat] : null;
+      drawOledVectorTrack(userCoords, State.calculatedRoute.coordinates);
+    }
     if (State.lastUserPosition) {
       updateNavigationLogic(State.lastUserPosition);
     }
   } else {
     if (DOM.oledSaveScreen) DOM.oledSaveScreen.classList.add('hidden');
+    if (metaTheme) metaTheme.setAttribute('content', '#121214');
+    document.documentElement.style.backgroundColor = '';
+    document.body.style.backgroundColor = '';
+
     // Trigger map invalidation to paint Leaflet tiles cleanly again
     setTimeout(() => {
       MapController.map.invalidateSize();
@@ -3846,6 +3872,7 @@ function renderOledAkkusparmodusData(userPos, closestIndex, currentStep, nextSte
         DOM.oledTurnIcon.setAttribute('data-lucide', 'check-circle');
       }
     }
+    if (typeof lucide !== 'undefined') lucide.createIcons();
   }
 
   // 2. Prognose-Board
@@ -3875,35 +3902,7 @@ function renderOledAkkusparmodusData(userPos, closestIndex, currentStep, nextSte
   const mins = Math.round((hoursLeft - hours) * 60);
   if (DOM.oledTimeLeft) DOM.oledTimeLeft.textContent = `${hours > 0 ? hours + ' Std ' : ''}${mins} Min`;
 
-  // 3. Dynamic Compass Needle
-  if (nextStep) {
-    const nextStepStartCoord = coords[nextStep.way_points[0]];
-    const bearing = calculateBearing(
-      userPos.lat, userPos.lng,
-      nextStepStartCoord[1], nextStepStartCoord[0]
-    );
-
-    let rotateDeg = bearing;
-    if (State.currentBearing) {
-      rotateDeg = bearing - State.currentBearing;
-    }
-    if (DOM.oledCompassNeedle) {
-      DOM.oledCompassNeedle.style.transform = `rotate(${rotateDeg}deg)`;
-    }
-
-    let dirName = 'Norden';
-    if (bearing >= 22.5 && bearing < 67.5) dirName = 'Nord-Ost';
-    else if (bearing >= 67.5 && bearing < 112.5) dirName = 'Osten';
-    else if (bearing >= 112.5 && bearing < 157.5) dirName = 'Süd-Ost';
-    else if (bearing >= 157.5 && bearing < 202.5) dirName = 'Süden';
-    else if (bearing >= 202.5 && bearing < 247.5) dirName = 'Süd-West';
-    else if (bearing >= 247.5 && bearing < 292.5) dirName = 'Westen';
-    else if (bearing >= 292.5 && bearing < 337.5) dirName = 'Nord-West';
-
-    if (DOM.oledCompassText) DOM.oledCompassText.textContent = `${dirName} ${Math.round(bearing)}°`;
-  }
-
-  // 4. Draw Vector SVG route shape
+  // 3. Draw Vector SVG route shape with crisp white road line
   const userCoords = [userPos.lng, userPos.lat];
   const remainingCoords = coords.slice(closestIndex);
   drawOledVectorTrack(userCoords, remainingCoords);
@@ -3915,13 +3914,17 @@ function drawOledVectorTrack(userCoords, remainingCoords) {
 
   svg.innerHTML = '';
 
-  const w = svg.clientWidth || 320;
-  const h = svg.clientHeight || 220;
+  const w = svg.clientWidth || 340;
+  const h = svg.clientHeight || 280;
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 
-  if (!remainingCoords || remainingCoords.length === 0) return;
+  const allCoords = (remainingCoords && remainingCoords.length > 0)
+    ? remainingCoords
+    : (State.calculatedRoute ? State.calculatedRoute.coordinates : []);
 
-  const pts = remainingCoords.slice(0, 30);
+  if (!allCoords || allCoords.length === 0) return;
+
+  const pts = allCoords.slice(0, Math.min(allCoords.length, 60));
   
   let minLon = Infinity, maxLon = -Infinity;
   let minLat = Infinity, maxLat = -Infinity;
@@ -3944,7 +3947,7 @@ function drawOledVectorTrack(userCoords, remainingCoords) {
   const latSpan = maxLat - minLat;
   const maxSpan = Math.max(lonSpan, latSpan) || 0.0001;
 
-  const pad = 30;
+  const pad = 36;
   const scale = Math.min((w - pad * 2) / maxSpan, (h - pad * 2) / maxSpan);
 
   const getSvgPixel = (lon, lat) => {
@@ -3962,16 +3965,18 @@ function drawOledVectorTrack(userCoords, remainingCoords) {
     else pathD += ` L ${x} ${y}`;
   });
 
+  // Crisp Pure White Road Vector
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   path.setAttribute('d', pathD);
   path.setAttribute('fill', 'none');
-  path.setAttribute('stroke', '#FC5200');
-  path.setAttribute('stroke-width', '6');
+  path.setAttribute('stroke', '#FFFFFF');
+  path.setAttribute('stroke-width', '7');
   path.setAttribute('stroke-linecap', 'round');
   path.setAttribute('stroke-linejoin', 'round');
-  path.setAttribute('opacity', '0.85');
+  path.setAttribute('filter', 'drop-shadow(0 0 6px rgba(255, 255, 255, 0.4))');
   svg.appendChild(path);
 
+  // User position indicator on the road vector
   if (userCoords) {
     const up = getSvgPixel(userCoords[0], userCoords[1]);
     
@@ -3979,12 +3984,12 @@ function drawOledVectorTrack(userCoords, remainingCoords) {
     ring.setAttribute('cx', up.x);
     ring.setAttribute('cy', up.y);
     ring.setAttribute('r', '14');
-    ring.setAttribute('fill', 'rgba(48, 209, 88, 0.25)');
+    ring.setAttribute('fill', 'rgba(16, 185, 129, 0.3)');
     
     const pulseAnim = document.createElementNS('http://www.w3.org/2000/svg', 'animate');
     pulseAnim.setAttribute('attributeName', 'r');
-    pulseAnim.setAttribute('values', '6;16;6');
-    pulseAnim.setAttribute('dur', '2s');
+    pulseAnim.setAttribute('values', '8;18;8');
+    pulseAnim.setAttribute('dur', '1.8s');
     pulseAnim.setAttribute('repeatCount', 'indefinite');
     ring.appendChild(pulseAnim);
     svg.appendChild(ring);
@@ -3993,9 +3998,9 @@ function drawOledVectorTrack(userCoords, remainingCoords) {
     dot.setAttribute('cx', up.x);
     dot.setAttribute('cy', up.y);
     dot.setAttribute('r', '7');
-    dot.setAttribute('fill', '#30d158');
+    dot.setAttribute('fill', '#10b981');
     dot.setAttribute('stroke', '#ffffff');
-    dot.setAttribute('stroke-width', '2');
+    dot.setAttribute('stroke-width', '2.5');
     svg.appendChild(dot);
   }
 }
@@ -4445,39 +4450,31 @@ function initSettingsPageListeners() {
     backBtn.addEventListener('click', () => closeSettingsPage(false));
   }
 
-  // Tabs switching
-  const tabLinks = document.querySelectorAll('.settings-tab-link');
-  tabLinks.forEach(link => {
-    link.addEventListener('click', () => {
-      const tabName = link.getAttribute('data-tab');
-      
-      tabLinks.forEach(l => l.classList.remove('active'));
-      link.classList.add('active');
-      
-      const sections = document.querySelectorAll('.settings-section');
-      sections.forEach(s => s.classList.remove('active'));
-      
-      const targetSec = document.getElementById(`settings-tab-${tabName}`);
-      if (targetSec) targetSec.classList.add('active');
+  // Open offline area downloader from Settings
+  const downloadAreaBtn = document.getElementById('page-start-offline-download-btn');
+  if (downloadAreaBtn) {
+    downloadAreaBtn.addEventListener('click', () => {
+      closeSettingsPage(false);
+      if (DOM.offlineDownloadPanel) {
+        DOM.offlineDownloadPanel.classList.remove('hidden');
+        MapController.showOfflineDownloadZone();
+        if (navigator.vibrate) navigator.vibrate(50);
+      }
     });
-  });
+  }
 
   // Auto save on settings change
-  const engineSelect = document.getElementById('page-routing-engine-select');
   const offlineCheckbox = document.getElementById('page-offline-tiles-checkbox');
   const autoRerouteCheckbox = document.getElementById('page-auto-reroute-checkbox');
 
   const savePageSettings = () => {
-    if (!engineSelect || !offlineCheckbox || !autoRerouteCheckbox) return;
+    if (!offlineCheckbox || !autoRerouteCheckbox) return;
 
-    const engine = engineSelect.value;
     const offline = offlineCheckbox.checked;
     const autoReroute = autoRerouteCheckbox.checked;
 
     localStorage.setItem('auto_re_routing', autoReroute);
     State.autoReRoutingEnabled = autoReroute;
-    State.routingEngine = engine;
-    Storage.saveRoutingEngine(engine);
     
     State.brouterOptions.offline_cache = offline;
     Storage.saveBRouterOptions(State.brouterOptions);

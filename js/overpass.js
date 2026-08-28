@@ -15,14 +15,14 @@ const OVERPASS_SERVERS = [
 /**
  * Robust fetch helper that automatically tries fallback servers in sequence on timeout or error
  */
-async function fetchFromOverpass(query, id = 'Vialo-RouteFinder-v1.0') {
+export async function fetchFromOverpass(query) {
   let lastError = null;
   for (const server of OVERPASS_SERVERS) {
-    const url = `${server}?data=${encodeURIComponent(query)}&id=${encodeURIComponent(id)}`;
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 12000); // 12 seconds client timeout
       
+      const url = `${server}?data=${encodeURIComponent(query)}`;
       const response = await fetch(url, { signal: controller.signal });
       clearTimeout(timeoutId);
       
@@ -39,7 +39,89 @@ async function fetchFromOverpass(query, id = 'Vialo-RouteFinder-v1.0') {
   throw lastError || new Error('Alle verfügbaren Overpass-Server sind derzeit überlastet.');
 }
 
+export function assembleRelationWays(ways) {
+  if (!ways || ways.length === 0) return [];
+  if (ways.length === 1) return ways;
+
+  const remaining = ways.map(w => [...w]);
+  const orderedChains = [];
+
+  while (remaining.length > 0) {
+    let currentChain = remaining.shift();
+    let extended = true;
+
+    while (extended && remaining.length > 0) {
+      extended = false;
+      const head = currentChain[0];
+      const tail = currentChain[currentChain.length - 1];
+
+      let bestIdx = -1;
+      let bestMode = '';
+      let minDistance = Infinity;
+
+      for (let i = 0; i < remaining.length; i++) {
+        const candidate = remaining[i];
+        const cHead = candidate[0];
+        const cTail = candidate[candidate.length - 1];
+
+        // 1. Tail of current to Head of candidate
+        const d1 = Math.hypot(tail[0] - cHead[0], tail[1] - cHead[1]);
+        if (d1 < minDistance) {
+          minDistance = d1;
+          bestIdx = i;
+          bestMode = 'tail-to-head';
+        }
+
+        // 2. Tail of current to Tail of candidate (reverse candidate)
+        const d2 = Math.hypot(tail[0] - cTail[0], tail[1] - cTail[1]);
+        if (d2 < minDistance) {
+          minDistance = d2;
+          bestIdx = i;
+          bestMode = 'tail-to-tail';
+        }
+
+        // 3. Head of candidate to Head of current (prepend reversed)
+        const d3 = Math.hypot(head[0] - cTail[0], head[1] - cTail[1]);
+        if (d3 < minDistance) {
+          minDistance = d3;
+          bestIdx = i;
+          bestMode = 'head-to-tail';
+        }
+
+        // 4. Tail of candidate to Head of current (prepend)
+        const d4 = Math.hypot(head[0] - cHead[0], head[1] - cHead[1]);
+        if (d4 < minDistance) {
+          minDistance = d4;
+          bestIdx = i;
+          bestMode = 'head-to-head';
+        }
+      }
+
+      // If connection point is close (< ~150 meters)
+      if (bestIdx !== -1 && minDistance < 0.002) {
+        const candidate = remaining.splice(bestIdx, 1)[0];
+        if (bestMode === 'tail-to-head') {
+          currentChain.push(...candidate);
+        } else if (bestMode === 'tail-to-tail') {
+          currentChain.push(...candidate.reverse());
+        } else if (bestMode === 'head-to-tail') {
+          currentChain.unshift(...candidate);
+        } else if (bestMode === 'head-to-head') {
+          currentChain.unshift(...candidate.reverse());
+        }
+        extended = true;
+      }
+    }
+
+    orderedChains.push(currentChain);
+  }
+
+  return orderedChains;
+}
+
 export const Overpass = {
+  assembleRelationWays,
+
   /**
    * Search for hiking and cycling routes in a given Leaflet LatLngBounds.
    * @param {L.LatLngBounds} bounds 
@@ -82,12 +164,13 @@ out geom;`;
           }
           
           if (linePaths.length > 0) {
+            const assembledChains = assembleRelationWays(linePaths);
             routes.push({
               id: el.id,
               name: name,
               type: routeType,
               tags: tags,
-              geometry: linePaths // Array of coordinate arrays (MultiLineString format)
+              geometry: assembledChains // Ordered & connected MultiLineString chains
             });
           }
         }

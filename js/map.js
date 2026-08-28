@@ -88,29 +88,32 @@ export const MapController = {
       attributionControl: true
     }).setView(defaultCoords, defaultZoom);
 
-    // Set up standard tile layers with enlarged buffer parameters for smooth rotations
+    // Set up standard tile layers with large buffer parameters so zooming out never renders black/empty spaces
     this.layers.osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
+      minZoom: 3,
       attribution: '&copy; OpenStreetMap',
-      keepBuffer: 6,
+      keepBuffer: 16,
       updateWhenIdle: false,
-      updateInterval: 50
+      updateInterval: 30
     });
 
     this.layers.opentopo = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
       maxZoom: 17,
+      minZoom: 3,
       attribution: '&copy; OpenTopoMap',
-      keepBuffer: 6,
+      keepBuffer: 16,
       updateWhenIdle: false,
-      updateInterval: 50
+      updateInterval: 30
     });
 
     this.layers.cyclosm = L.tileLayer('https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png', {
       maxZoom: 20,
+      minZoom: 3,
       attribution: '&copy; CyclOSM &amp; OpenStreetMap',
-      keepBuffer: 6,
+      keepBuffer: 16,
       updateWhenIdle: false,
-      updateInterval: 50
+      updateInterval: 30
     });
 
     // Add standard layer
@@ -132,6 +135,17 @@ export const MapController = {
     // Add new layer
     this.layers[layerName].addTo(this.map);
     this.activeLayerName = layerName;
+  },
+
+  /**
+   * Universal marker setter (supports 'start', 'dest', 'destination')
+   */
+  setMarker(type, latlng) {
+    if (type === 'start') {
+      this.setStartMarker(latlng);
+    } else if (type === 'dest' || type === 'destination') {
+      this.setDestMarker(latlng);
+    }
   },
 
   /**
@@ -230,65 +244,78 @@ export const MapController = {
   },
 
   /**
-   * Draws a route polyline on the map, with optional segment-level surface coloring
+   * Draws a route polyline on the map following high-resolution GeoJSON coordinates
+   * and color-coded by surface type (Bodenbeläge).
    * @param {Object} geojson GeoJSON feature representing the route line
-   * @param {Array<Object>} segments Array of segment details for coloring
+   * @param {Array<Object>} segments Optional segment details
    */
   drawRoute(geojson, segments = null) {
     this.clearRouteLine();
 
-    // Custom multi-layer line effect: white shadow border
+    // 1. White underlay / outer glow casing for contrast
     this.routeHighlightPolyline = L.geoJSON(geojson, {
       style: {
         color: '#FFFFFF',
-        weight: 8,
-        opacity: 0.8,
+        weight: 9,
+        opacity: 0.95,
         lineCap: 'round',
         lineJoin: 'round'
       }
     }).addTo(this.map);
 
-    if (segments && segments.length > 0) {
-      // Draw colored segments
+    // 2. High-resolution surface-colored polyline segments
+    const coords = (geojson && geojson.geometry && geojson.geometry.coordinates) ? geojson.geometry.coordinates : null;
+
+    if (coords && coords.length > 0 && segments && segments.length > 0) {
       const polylines = [];
-      let currentCoords = [];
-      let currentSurface = segments[0].effective_surface || segments[0].surface || 'unbekannt';
+      let coordIdx = 0;
 
       for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
-        currentCoords.push([seg.lat, seg.lon]);
+        const mlon = seg.lon;
+        const mlat = seg.lat;
+        const details = getSurfaceDetails(seg.effective_surface || seg.surface);
 
-        const isLast = i === segments.length - 1;
-        const nextSurface = !isLast ? (segments[i + 1].effective_surface || segments[i + 1].surface || 'unbekannt') : '';
-        const surfaceChanged = !isLast && nextSurface !== currentSurface;
+        // Find matching coordinate index in full high-res coordinates array
+        let foundIdx = -1;
+        for (let c = coordIdx; c < coords.length; c++) {
+          if (Math.abs(coords[c][0] - mlon) < 0.00003 && Math.abs(coords[c][1] - mlat) < 0.00003) {
+            foundIdx = c;
+            break;
+          }
+        }
 
-        if (surfaceChanged || isLast) {
-          const details = getSurfaceDetails(currentSurface);
-          
-          const pl = L.polyline(currentCoords, {
+        const sliceEnd = foundIdx !== -1 ? foundIdx : (i === segments.length - 1 ? coords.length - 1 : Math.min(coordIdx + 1, coords.length - 1));
+        const rawSlice = coords.slice(coordIdx, sliceEnd + 1);
+        
+        if (rawSlice.length >= 2) {
+          const latLngSlice = rawSlice.map(pt => [pt[1], pt[0]]);
+          const pl = L.polyline(latLngSlice, {
             color: details.color,
-            weight: 5,
+            weight: 6,
             opacity: 1.0,
             lineCap: 'round',
             lineJoin: 'round'
           }).addTo(this.map);
-          
           polylines.push(pl);
-          
-          if (!isLast) {
-            // Keep overlap coordinate
-            currentCoords = [[seg.lat, seg.lon]];
-            currentSurface = nextSurface;
-          }
         }
+
+        if (foundIdx !== -1) coordIdx = foundIdx;
       }
-      this.routePolyline = L.featureGroup(polylines).addTo(this.map);
+
+      if (polylines.length > 0) {
+        this.routePolyline = L.featureGroup(polylines).addTo(this.map);
+      } else {
+        this.routePolyline = L.geoJSON(geojson, {
+          style: { color: '#636366', weight: 6, opacity: 1.0, lineCap: 'round', lineJoin: 'round' }
+        }).addTo(this.map);
+      }
     } else {
-      // Fallback solid Aloe Green polyline
+      // Fallback solid high-res polyline
       this.routePolyline = L.geoJSON(geojson, {
         style: {
-          color: '#ABC1AD', // Aloe Green
-          weight: 5,
+          color: '#636366',
+          weight: 6,
           opacity: 1.0,
           lineCap: 'round',
           lineJoin: 'round'
@@ -297,8 +324,12 @@ export const MapController = {
     }
 
     // Zoom map to fit the route bounds
-    const bounds = this.routeHighlightPolyline.getBounds();
-    this.map.fitBounds(bounds, { padding: [50, 50] });
+    if (this.routeHighlightPolyline && this.routeHighlightPolyline.getBounds) {
+      const bounds = this.routeHighlightPolyline.getBounds();
+      if (bounds.isValid && bounds.isValid()) {
+        this.map.fitBounds(bounds, { padding: [50, 50] });
+      }
+    }
   },
 
   /**
@@ -486,30 +517,54 @@ export const MapController = {
   },
 
   /**
-   * Shows the semi-transparent helper circle for selecting the offline download zone.
-   * Centered at map center, fixed radius of 5 km.
+   * Calculates dynamic offline download radius based on map zoom & visible bounds.
+   * Capped at a maximum of 30 km.
    */
-  showOfflineDownloadZone() {
+  getOfflineDownloadRadiusKm() {
+    const bounds = this.map.getBounds();
+    const center = this.map.getCenter();
+    const northEast = bounds.getNorthEast();
+    // Distance from center to map edge in km (approx 65% of viewport)
+    const distToEdgeKm = (center.distanceTo(northEast) / 1000) * 0.65;
+    // Hard clamp: Min 1 km, Max 30 km
+    const radiusKm = Math.max(1, Math.min(30, Math.round(distToEdgeKm * 10) / 10));
+    return radiusKm;
+  },
+
+  /**
+   * Shows the semi-transparent helper circle for selecting the offline download zone.
+   * Dynamically scales with map zoom, max 30 km.
+   */
+  showOfflineDownloadZone(onRadiusChange) {
     this.hideOfflineDownloadZone();
 
     const center = this.map.getCenter();
+    const radiusKm = this.getOfflineDownloadRadiusKm();
+
     this.offlineDownloadCircle = L.circle(center, {
-      radius: 5000, // 5 km
-      color: '#FC5200',
-      fillColor: '#FC5200',
-      fillOpacity: 0.12,
-      weight: 2,
+      radius: radiusKm * 1000,
+      color: '#10B981',
+      fillColor: '#10B981',
+      fillOpacity: 0.14,
+      weight: 2.5,
       dashArray: '6, 6',
       interactive: false
     }).addTo(this.map);
 
-    // Update position on map pan/move
+    if (onRadiusChange) onRadiusChange(radiusKm);
+
+    // Update position and radius on map move / zoom
     this._onMapMoveForDownload = () => {
       if (this.offlineDownloadCircle) {
-        this.offlineDownloadCircle.setLatLng(this.map.getCenter());
+        const curCenter = this.map.getCenter();
+        const curRadiusKm = this.getOfflineDownloadRadiusKm();
+        this.offlineDownloadCircle.setLatLng(curCenter);
+        this.offlineDownloadCircle.setRadius(curRadiusKm * 1000);
+        if (onRadiusChange) onRadiusChange(curRadiusKm);
       }
     };
     this.map.on('move', this._onMapMoveForDownload);
+    this.map.on('zoom', this._onMapMoveForDownload);
   },
 
   /**
@@ -518,6 +573,7 @@ export const MapController = {
   hideOfflineDownloadZone() {
     if (this._onMapMoveForDownload) {
       this.map.off('move', this._onMapMoveForDownload);
+      this.map.off('zoom', this._onMapMoveForDownload);
       this._onMapMoveForDownload = null;
     }
     if (this.offlineDownloadCircle) {

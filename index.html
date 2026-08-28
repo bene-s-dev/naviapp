@@ -197,13 +197,46 @@
           <span id="nav-instruction-dist" class="nav-dist">In 150m</span>
           <span id="nav-instruction-text" class="nav-text">Rechts abbiegen auf Waldweg</span>
         </div>
-        <button id="toggle-oled-save-btn" class="btn-oled-nav" title="Akkusparmodus" style="border: none; background: rgba(0, 0, 0, 0.25); color: var(--color-primary); cursor: pointer; padding: 8px 12px; border-radius: 8px; font-size: 0.75rem; font-weight: 600; display: flex; align-items: center; gap: 4px; border: 1px solid rgba(252, 82, 0, 0.2); margin-right: 8px;">
-          <i data-lucide="battery-charging" style="width: 14px; height: 14px;"></i>
+        <button id="nav-reroute-current-pos-btn" class="btn-reroute-nav hidden" title="Aktuellen Standort als Startpunkt setzen und Route neu berechnen" style="border: none; background: #10b981; color: #ffffff; cursor: pointer; padding: 6px 10px; border-radius: 8px; font-size: 0.75rem; font-weight: 600; display: flex; align-items: center; gap: 4px; white-space: nowrap; margin-right: 4px;">
+          <i data-lucide="navigation" style="width: 13px; height: 13px;"></i>
+          <span>Von hier starten</span>
+        </button>
+        <button id="toggle-oled-save-btn" class="btn-oled-nav" title="Akkusparmodus" style="border: none; background: rgba(0, 0, 0, 0.25); color: var(--color-primary); cursor: pointer; padding: 6px 10px; border-radius: 8px; font-size: 0.72rem; font-weight: 600; display: flex; align-items: center; gap: 4px; border: 1px solid rgba(252, 82, 0, 0.2); margin-right: 4px;">
+          <i data-lucide="battery-charging" style="width: 13px; height: 13px;"></i>
           <span>Sparmodus</span>
         </button>
         <button id="stop-nav-btn" class="btn-close-nav" title="Navigation beenden">
           <i data-lucide="x"></i>
         </button>
+      </div>
+
+      <!-- Google Maps Style Navigation Bottom HUD Card -->
+      <div id="nav-bottom-hud" class="nav-hud-card hidden">
+        <div class="nav-hud-left">
+          <div class="nav-hud-eta-row">
+            <span id="nav-hud-eta" class="nav-hud-eta">--:--</span>
+            <span class="nav-hud-eta-label">Ankunft</span>
+          </div>
+          <div class="nav-hud-stats-row">
+            <span id="nav-hud-time" class="nav-hud-time">-- min</span>
+            <span class="nav-hud-sep">•</span>
+            <span id="nav-hud-dist" class="nav-hud-dist">-- km</span>
+            <span class="nav-hud-sep">•</span>
+            <span id="nav-hud-ele" class="nav-hud-ele">+0 hm</span>
+          </div>
+        </div>
+        <div class="nav-hud-right">
+          <button id="nav-hud-oled-btn" class="nav-hud-icon-btn" title="Akkusparmodus">
+            <i data-lucide="battery-charging" style="width: 18px; height: 18px;"></i>
+          </button>
+          <button id="nav-hud-recenter-btn" class="nav-hud-icon-btn" title="Zentrieren">
+            <i data-lucide="crosshair" style="width: 18px; height: 18px;"></i>
+          </button>
+          <button id="nav-hud-stop-btn" class="nav-hud-stop-btn" title="Navigation beenden">
+            <i data-lucide="x" style="width: 16px; height: 16px;"></i>
+            <span>Beenden</span>
+          </button>
+        </div>
       </div>
     </main>
 
@@ -268,9 +301,6 @@
           <div class="action-buttons" style="margin-top: 14px; display: flex; flex-direction: column; gap: 8px;">
             <button id="calculate-route-btn" class="btn btn-accent btn-full">
               <i data-lucide="route"></i> Route berechnen
-            </button>
-            <button id="magic-track-btn" class="btn btn-magic btn-full" title="Route mit KI planen">
-              <i data-lucide="wand-sparkles"></i> MagicTrack AI
             </button>
           </div>
           <!-- Offline status badge -->
@@ -338,9 +368,6 @@
                 <div id="surface-progress-bar" class="progress-bar"></div>
                 <div id="surface-list" class="surface-list"></div>
               </div>
-
-              <!-- Smart Weather Tip -->
-              <div id="weather-tip-container" class="hidden"></div>
 
               <!-- Höhenprofil -->
               <div class="elevation-profile-container" style="margin-top: 14px;">
@@ -614,214 +641,43 @@
     </div>
   </div>
 
-  <!-- MagicTrack AI Modal -->
-  <div id="magic-track-modal" class="modal-overlay hidden">
-    <div class="modal-card glass" style="max-width: 440px;">
-      <div class="modal-header">
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <i data-lucide="sparkles" style="color: var(--color-primary); width: 20px; height: 20px;"></i>
-          <h3 style="margin: 0;">MagicTrack AI</h3>
-        </div>
-        <button id="close-magic-modal-btn">
-          <i data-lucide="x"></i>
-        </button>
-      </div>
-      <div class="modal-body" style="gap: 16px; overflow-y: auto; max-height: 80vh;">
-        
-        <!-- Step 1: Input form -->
-        <div id="magic-input-state" class="modal-form-step">
-          <!-- Current location section -->
-          <div class="form-group">
-            <label>Startpunkt</label>
-            <div style="display: flex; gap: 8px; align-items: center;">
-              <input type="text" id="magic-start-input" placeholder="Startort eingeben oder orten..." style="background: rgba(0,0,0,0.25); border: 1px solid var(--color-border); border-radius: 8px; padding: 10px 12px; color: var(--text-main); font-family: inherit; font-size: 0.92rem; flex-grow: 1; min-width: 0;">
-              <button id="magic-gps-btn" class="btn btn-secondary" style="width: 42px; height: 42px; display: flex; align-items: center; justify-content: center; padding: 0; flex-shrink: 0;" title="Aktuellen Standort ermitteln">
-                <i data-lucide="map-pin" style="width: 18px; height: 18px;"></i>
-              </button>
-            </div>
-            <small id="magic-gps-status" style="color: var(--text-muted); display: block; margin-top: 4px; font-size: 0.75rem;"></small>
-          </div>
-
-          <!-- Free text prompt -->
-          <div class="form-group">
-            <label>Deine Wünsche (Freitext)</label>
-            <textarea id="magic-free-text" placeholder="z.B. Schöne Rennradrunde am Fluss, gerne im Schatten mit Stopp an einem Café..." style="background: rgba(0,0,0,0.25); border: 1px solid var(--color-border); border-radius: 8px; padding: 10px 12px; color: var(--text-main); font-family: inherit; font-size: 0.92rem; height: 70px; resize: none; width: 100%; box-sizing: border-box;"></textarea>
-          </div>
-
-          <!-- Dual slider for length -->
-          <div class="form-group">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-              <label>Länge (Bereich)</label>
-              <span id="magic-length-val" style="font-weight: 600; color: var(--color-primary); font-size: 0.85rem;">5 - 25 km</span>
-            </div>
-            <div class="dual-range-container">
-              <input type="range" id="magic-length-min" min="2" max="50" value="5" class="range-min">
-              <input type="range" id="magic-length-max" min="2" max="50" value="25" class="range-max">
-              <div class="range-track" id="magic-length-track"></div>
-            </div>
-          </div>
-
-          <!-- Dual slider for time -->
-          <div class="form-group" style="margin-top: 10px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-              <label>Dauer (Bereich)</label>
-              <span id="magic-time-val" style="font-weight: 600; color: var(--color-primary); font-size: 0.85rem;">1:00 - 4:00 Std</span>
-            </div>
-            <div class="dual-range-container">
-              <input type="range" id="magic-time-min" min="30" max="600" step="30" value="60" class="range-min">
-              <input type="range" id="magic-time-max" min="30" max="600" step="30" value="240" class="range-max">
-              <div class="range-track" id="magic-time-track"></div>
-            </div>
-          </div>
-
-          <!-- Effort field -->
-          <div class="form-group" style="margin-top: 12px;">
-            <label for="magic-effort-select">Anstrengung</label>
-            <select id="magic-effort-select" style="background: rgba(0,0,0,0.25); border: 1px solid var(--color-border); border-radius: 8px; padding: 10px 12px; color: var(--text-main); font-family: inherit; font-size: 0.92rem; width: 100%;">
-              <option value="Leicht">Leicht</option>
-              <option value="Mittel" selected>Mittel</option>
-              <option value="Schwer">Schwer</option>
-            </select>
-          </div>
-
-           <button id="magic-generate-btn" class="btn btn-accent btn-full" style="margin-top: 16px; background: linear-gradient(135deg, #10b981 0%, #0b7a55 100%); border: none;">
-            <i data-lucide="sparkles"></i> Route generieren
-          </button>
-          <!-- Offline check -->
-          <div id="magic-offline-indicator" style="margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 0.72rem; color: var(--text-dimmed);">
-            <span class="status-dot" style="width: 6px; height: 6px; border-radius: 50%; background: #8e8e93; display: inline-block;"></span>
-            <span id="magic-offline-text">Magic Track offline bereit</span>
-          </div>
-        </div>
-
-        <!-- Step 2: Generating state -->
-        <div id="magic-loading-state" class="modal-form-step hidden" style="text-align: center; padding: 20px 0;">
-          <!-- Bicycle Spinner -->
-          <div class="bicycle-loader-container">
-            <div class="bicycle-spinner-wrapper">
-              <!-- Bike Frame -->
-              <svg class="bike-frame" viewBox="0 0 100 60" fill="none" stroke="var(--color-primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M 28 42 L 46 20 M 28 42 L 50 42" />
-                <path d="M 28 42 L 66 22 M 46 20 L 50 42" />
-                <path d="M 46 20 L 70 22 M 70 22 L 76 42" />
-                <path d="M 70 22 L 67 14 L 75 14" />
-                <path d="M 42 20 L 51 20" />
-              </svg>
-              <!-- Rear Wheel -->
-              <div class="bike-wheel wheel-rear">
-                <svg viewBox="0 0 24 24" fill="none" stroke="var(--color-primary)" stroke-width="2.5">
-                  <circle cx="12" cy="12" r="10" stroke-dasharray="3 3" />
-                  <line x1="12" y1="2" x2="12" y2="22" />
-                  <line x1="2" y1="12" x2="22" y2="12" />
-                  <line x1="5" y1="5" x2="19" y2="19" />
-                  <line x1="5" y1="19" x2="19" y2="5" />
-                </svg>
-              </div>
-              <!-- Front Wheel -->
-              <div class="bike-wheel wheel-front">
-                <svg viewBox="0 0 24 24" fill="none" stroke="var(--color-primary)" stroke-width="2.5">
-                  <circle cx="12" cy="12" r="10" stroke-dasharray="3 3" />
-                  <line x1="12" y1="2" x2="12" y2="22" />
-                  <line x1="2" y1="12" x2="22" y2="12" />
-                  <line x1="5" y1="5" x2="19" y2="19" />
-                  <line x1="5" y1="19" x2="19" y2="5" />
-                </svg>
-              </div>
-            </div>
-          </div>
-          
-          <h4 style="margin: 16px 0 8px 0; color: var(--color-primary);" id="magic-loading-title">MagicTrack läuft...</h4>
-          <p id="magic-loading-desc" style="font-size: 0.85rem; color: var(--text-muted); margin: 0 0 16px 0; min-height: 3em;">Die KI webt deine perfekte Route zusammen.</p>
-          
-          <!-- Loading steps progress -->
-          <div style="text-align: left; display: inline-block; margin-top: 12px;" class="loading-steps-list">
-            <div id="magic-step-1" class="loading-step active">
-              <span class="step-dot"></span>
-              <span>1. Gemini liest Freitext & Filter</span>
-            </div>
-            <div id="magic-step-2" class="loading-step">
-              <span class="step-dot"></span>
-              <span>2. Geocoding der POI-Stationen</span>
-            </div>
-            <div id="magic-step-3" class="loading-step">
-              <span class="step-dot"></span>
-              <span>3. BRouter-Wegpunkte einrasten</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Step 3: Result state -->
-        <div id="magic-result-state" class="modal-form-step hidden">
-          <div style="display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--color-border); padding-bottom: 10px; margin-bottom: 12px;">
-            <i data-lucide="check-circle" style="color: var(--color-primary); width: 18px; height: 18px;"></i>
-            <span style="font-weight: bold; color: var(--color-primary); font-size: 0.85rem; text-transform: uppercase;">MagicTrack Berechnet!</span>
-          </div>
-          
-          <div id="magic-result-reply" style="font-size: 0.88rem; line-height: 1.5; font-style: italic; margin-bottom: 14px; color: var(--text-main);"></div>
-          
-          <div style="background: rgba(0,0,0,0.2); border: 1px solid var(--color-border); border-radius: 12px; padding: 12px; margin-bottom: 14px;">
-            <span style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); display: block; margin-bottom: 8px;">Gefundene Stationen:</span>
-            <div id="magic-result-waypoints" style="display: flex; flex-direction: column; gap: 6px;"></div>
-          </div>
-          
-          <div style="display: flex; gap: 8px;">
-            <button id="magic-result-apply-btn" class="btn btn-accent" style="flex-grow: 1;">Auf Karte anzeigen</button>
-            <button id="magic-result-edit-btn" class="btn btn-secondary" title="Parameter anpassen"><i data-lucide="sliders" style="width: 16px; height: 16px;"></i></button>
-          </div>
-        </div>
-
-      </div>
-    </div>
-  </div>
-
-    <!-- OLED Akkusparmodus Screen Overlay -->
-    <div id="oled-save-screen" class="hidden" style="position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; background: #000000; z-index: 2000; color: #ffffff; display: flex; flex-direction: column; box-sizing: border-box; padding: 24px;">
+  <!-- OLED Akkusparmodus Screen Overlay -->
+  <div id="oled-save-screen" class="hidden" style="position: fixed; inset: 0; width: 100vw; height: 100vh; background: #000000; z-index: 9999; color: #ffffff; display: flex; flex-direction: column; box-sizing: border-box; padding: max(20px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom)) 20px;">
       <!-- Header: Turn-by-Turn action hint -->
-      <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #222; padding-bottom: 16px; flex-shrink: 0;">
-        <div style="display: flex; align-items: center; gap: 16px;">
-          <div id="oled-turn-icon-container" style="width: 64px; height: 64px; border-radius: 50%; background: #111; border: 2px solid var(--color-primary); display: flex; align-items: center; justify-content: center; color: var(--color-primary);">
-            <i id="oled-turn-icon" data-lucide="navigation" style="width: 34px; height: 34px;"></i>
+      <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #1a1a1a; padding-bottom: 16px; flex-shrink: 0;">
+        <div style="display: flex; align-items: center; gap: 14px;">
+          <div id="oled-turn-icon-container" style="width: 54px; height: 54px; border-radius: 50%; background: #111; border: 2px solid var(--color-primary); display: flex; align-items: center; justify-content: center; color: var(--color-primary);">
+            <i id="oled-turn-icon" data-lucide="navigation" style="width: 28px; height: 28px;"></i>
           </div>
           <div>
-            <div id="oled-turn-dist" style="font-size: 2.2rem; font-weight: 800; line-height: 1.1;">In 150m</div>
-            <div id="oled-turn-text" style="font-size: 1.1rem; color: #aaa; margin-top: 4px;">Rechts abbiegen auf Waldweg</div>
+            <div id="oled-turn-dist" style="font-size: 1.8rem; font-weight: 800; line-height: 1.1;">In 150m</div>
+            <div id="oled-turn-text" style="font-size: 0.95rem; color: #aaa; margin-top: 4px;">Rechts abbiegen auf Waldweg</div>
           </div>
         </div>
-        <button id="exit-oled-btn" class="btn btn-secondary" style="border-radius: 20px; font-weight: bold; background: #222; border: 1px solid #444; color: #fff; padding: 10px 20px; font-size: 0.9rem;">
+        <button id="exit-oled-btn" class="btn btn-secondary" style="border-radius: 20px; font-weight: 600; background: #1a1a1a; border: 1px solid #333; color: #fff; padding: 8px 16px; font-size: 0.85rem; cursor: pointer;">
           Karte anzeigen
         </button>
       </div>
 
-      <!-- Mid Section: Abstract Route Line (SVG Path) & Dynamic Compass -->
-      <div style="flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative;">
-        <!-- Dynamic SVG Vector Track -->
-        <svg id="oled-vector-svg" style="width: 100%; height: 220px; filter: drop-shadow(0 0 8px rgba(252, 82, 0, 0.45));"></svg>
-        
-        <!-- Rotating Compass Guidance -->
-        <div style="margin-top: 24px; display: flex; flex-direction: column; align-items: center; gap: 8px;">
-          <div id="oled-compass-needle" style="width: 60px; height: 60px; border-radius: 50%; border: 2px dashed #444; display: flex; align-items: center; justify-content: center; transition: transform 0.2s ease-out;">
-            <i data-lucide="navigation" style="width: 32px; height: 32px; color: #ff3b30;"></i>
-          </div>
-          <div style="font-size: 0.95rem; color: #888; font-weight: 500; display: flex; gap: 6px; align-items: center;">
-            <i data-lucide="compass" style="width: 14px; height: 14px;"></i>
-            <span id="oled-compass-text">Nord-Ost 45°</span>
-          </div>
-        </div>
+      <!-- Mid Section: White Vector Road Path (SVG) -->
+      <div style="flex: 1; display: flex; align-items: center; justify-content: center; position: relative; width: 100%; min-height: 200px; padding: 12px 0;">
+        <!-- Dynamic SVG Vector Road Track -->
+        <svg id="oled-vector-svg" style="width: 100%; height: 100%; max-height: 380px;"></svg>
       </div>
 
       <!-- Footer Prognose Board -->
-      <div style="border-top: 1px solid #222; padding-top: 20px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; text-align: center; margin-bottom: 24px; flex-shrink: 0;">
-        <div style="background: #0d0d0d; border: 1px solid #1a1a1a; border-radius: 12px; padding: 12px 6px;">
-          <div style="font-size: 0.72rem; font-weight: 700; color: #666; margin-bottom: 4px; letter-spacing: 0.5px;">RESTZEIT</div>
-          <div id="oled-time-left" style="font-size: 1.35rem; font-weight: 800; color: #fff;">--:-- Std.</div>
+      <div style="border-top: 1px solid #1a1a1a; padding-top: 16px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; text-align: center; margin-bottom: 8px; flex-shrink: 0;">
+        <div style="background: #0a0a0a; border: 1px solid #1a1a1a; border-radius: 12px; padding: 12px 6px;">
+          <div style="font-size: 0.7rem; font-weight: 700; color: #666; margin-bottom: 4px; letter-spacing: 0.5px;">RESTZEIT</div>
+          <div id="oled-time-left" style="font-size: 1.25rem; font-weight: 800; color: #fff;">--:-- Std.</div>
         </div>
-        <div style="background: #0d0d0d; border: 1px solid #1a1a1a; border-radius: 12px; padding: 12px 6px;">
-          <div style="font-size: 0.72rem; font-weight: 700; color: #666; margin-bottom: 4px; letter-spacing: 0.5px;">RESTDISTANZ</div>
-          <div id="oled-dist-left" style="font-size: 1.35rem; font-weight: 800; color: var(--color-primary);">-- km</div>
+        <div style="background: #0a0a0a; border: 1px solid #1a1a1a; border-radius: 12px; padding: 12px 6px;">
+          <div style="font-size: 0.7rem; font-weight: 700; color: #666; margin-bottom: 4px; letter-spacing: 0.5px;">RESTDISTANZ</div>
+          <div id="oled-dist-left" style="font-size: 1.25rem; font-weight: 800; color: var(--color-primary);">-- km</div>
         </div>
-        <div style="background: #0d0d0d; border: 1px solid #1a1a1a; border-radius: 12px; padding: 12px 6px;">
-          <div style="font-size: 0.72rem; font-weight: 700; color: #666; margin-bottom: 4px; letter-spacing: 0.5px;">HÖHENMETER</div>
-          <div id="oled-elevation-left" style="font-size: 1.35rem; font-weight: 800; color: #30d158;">+0 hm</div>
+        <div style="background: #0a0a0a; border: 1px solid #1a1a1a; border-radius: 12px; padding: 12px 6px;">
+          <div style="font-size: 0.7rem; font-weight: 700; color: #666; margin-bottom: 4px; letter-spacing: 0.5px;">HÖHENMETER</div>
+          <div id="oled-elevation-left" style="font-size: 1.25rem; font-weight: 800; color: #30d158;">+0 hm</div>
         </div>
       </div>
     </div>
@@ -838,76 +694,75 @@
       <div style="width: 40px;"></div> <!-- Spacer to center title -->
     </header>
 
-    <div class="settings-page-container">
-      <!-- Sidebar navigation for settings tabs -->
-      <aside class="settings-page-sidebar">
-        <button class="settings-tab-link active" data-tab="general">
-          <i data-lucide="settings-2"></i> Allgemein
-        </button>
-        <button class="settings-tab-link" data-tab="offline-maps">
-          <i data-lucide="map"></i> Offline-Karten
-        </button>
-        <button class="settings-tab-link" data-tab="about">
-          <i data-lucide="info"></i> Über Vialo
-        </button>
-      </aside>
-
-      <!-- Main content area for selected tab -->
-      <main class="settings-page-content glass">
-        <!-- Tab: General -->
-        <section id="settings-tab-general" class="settings-section active">
-          <h3>Allgemeine Einstellungen</h3>
-          
-          <div class="form-group" style="margin-bottom: 20px;">
-            <label for="page-routing-engine-select" style="display: block; margin-bottom: 8px; font-weight: 500; font-size: 0.9rem;">Routing-Dienst</label>
-            <select id="page-routing-engine-select" disabled style="background: rgba(255,255,255,0.03); border: 1px solid var(--color-border); border-radius: 8px; padding: 10px 12px; color: var(--text-dimmed); font-family: inherit; font-size: 0.92rem; width: 100%; cursor: not-allowed;">
-              <option value="brouter" selected>BRouter (Festgelegt)</option>
-            </select>
-          </div>
-
-          <div class="form-group checkbox-group" style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px;">
-            <input type="checkbox" id="page-offline-tiles-checkbox" checked style="width: auto; margin: 0; cursor: pointer;">
-            <label for="page-offline-tiles-checkbox" style="font-size: 0.92rem; cursor: pointer; user-select: none;">Geladene Kartenkacheln offline speichern</label>
-          </div>
-
-          <div class="form-group checkbox-group" style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px;">
-            <input type="checkbox" id="page-auto-reroute-checkbox" style="width: auto; margin: 0; cursor: pointer;">
-            <label for="page-auto-reroute-checkbox" style="font-size: 0.92rem; cursor: pointer; user-select: none;">Automatisches Re-Routing aktivieren</label>
-          </div>
-        </section>
-
-        <!-- Tab: Offline Maps -->
-        <section id="settings-tab-offline-maps" class="settings-section">
-          <h3>Offline-Karten & Cache</h3>
-          <p class="settings-desc">Heruntergeladene Kacheln werden auf deinem Gerät gespeichert, damit du die Karte auch ohne Internetverbindung nutzen kannst.</p>
-          
-          <div class="cache-summary-card">
-            <div class="cache-stat">
-              <span class="label">Belegter Speicherplatz</span>
-              <span id="page-cache-size-label" class="value">Berechne...</span>
+    <div class="settings-page-container single-column">
+      <main class="settings-page-content glass" style="max-width: 680px; margin: 0 auto; width: 100%; padding: 20px 16px 60px 16px;">
+        
+        <!-- SECTION 1: Offline Maps -->
+        <section class="settings-group-card" style="background: rgba(255, 255, 255, 0.03); border: 1px solid var(--color-border); border-radius: 16px; padding: 18px; margin-bottom: 20px;">
+          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+            <div style="width: 34px; height: 34px; border-radius: 8px; background: rgba(171, 193, 173, 0.15); color: var(--color-primary); display: flex; align-items: center; justify-content: center;">
+              <i data-lucide="map" style="width: 18px; height: 18px;"></i>
             </div>
-            <button id="page-clear-cache-btn" class="btn btn-secondary btn-sm" style="border-radius: 8px; background: #222; border: 1px solid #444; color: #fff; padding: 6px 12px; font-size: 0.85rem; font-weight: 600; cursor: pointer;">Cache leeren</button>
+            <h3 style="margin: 0; font-size: 1.15rem; font-weight: 700; color: var(--text-main);">Offline-Karten</h3>
+          </div>
+          <p style="font-size: 0.85rem; color: var(--text-dimmed); margin: 0 0 14px 0; line-height: 1.4;">
+            Lade Kartenregionen herunter, um Vialo auch komplett ohne Internetverbindung und im Flugmodus zu nutzen.
+          </p>
+
+          <!-- Download Action Button -->
+          <button id="page-start-offline-download-btn" class="btn btn-accent btn-full" style="background: #10b981; border: none; font-weight: 600; padding: 12px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 0.92rem; margin-bottom: 16px; cursor: pointer; color: white;">
+            <i data-lucide="download-cloud" style="width: 18px; height: 18px;"></i>
+            <span>Kartenausschnitt auswählen & herunterladen</span>
+          </button>
+
+          <!-- Cache Storage Stat -->
+          <div class="cache-summary-card" style="margin-bottom: 16px;">
+            <div class="cache-stat">
+              <span class="label" style="font-size: 0.78rem; color: var(--text-dimmed);">Belegter Offline-Speicher</span>
+              <span id="page-cache-size-label" class="value" style="font-size: 1.1rem; font-weight: 700; color: var(--text-main);">Berechne...</span>
+            </div>
+            <button id="page-clear-cache-btn" class="btn btn-secondary btn-sm" style="border-radius: 8px; background: #222; border: 1px solid #444; color: #fff; padding: 6px 12px; font-size: 0.82rem; font-weight: 600; cursor: pointer;">Cache leeren</button>
           </div>
 
+          <!-- Offline Saved Zones -->
           <div class="offline-zones-section">
-            <h4 style="margin-bottom: 12px; border-bottom: 1px solid var(--color-border); padding-bottom: 8px;">Gespeicherte Kartenausschnitte</h4>
-            <ul id="offline-zones-list" class="offline-zones-list">
+            <h4 style="margin: 0 0 10px 0; font-size: 0.9rem; font-weight: 600; color: var(--text-muted);">Gespeicherte Regionen</h4>
+            <ul id="offline-zones-list" class="offline-zones-list" style="list-style: none; padding: 0; margin: 0;">
               <!-- Dynamically populated zones list -->
             </ul>
           </div>
         </section>
 
-        <!-- Tab: About -->
-        <section id="settings-tab-about" class="settings-section">
-          <h3>Über Vialo</h3>
-          <p class="settings-desc" style="margin-bottom: 12px;">Version 1.0.0 (Premium shell-v15)</p>
-          <p class="settings-desc" style="margin-bottom: 24px;">Eine minimalistische PWA für Offline-Fahrrad- und Wandernavigation, entwickelt für maximale Energieeffizienz und Ausfallsicherheit.</p>
-          <div style="display: flex; justify-content: center; margin-top: 40px;">
-            <div style="background: rgba(141, 182, 0, 0.1); width: 80px; height: 80px; border-radius: 50%; display: flex; align-items: center; justify-content: center;">
-              <i data-lucide="compass" style="width: 48px; height: 48px; color: var(--color-secondary);"></i>
+        <!-- SECTION 2: Navigation & Routing Settings -->
+        <section class="settings-group-card" style="background: rgba(255, 255, 255, 0.03); border: 1px solid var(--color-border); border-radius: 16px; padding: 18px; margin-bottom: 20px;">
+          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 14px;">
+            <div style="width: 34px; height: 34px; border-radius: 8px; background: rgba(59, 130, 246, 0.15); color: #3b82f6; display: flex; align-items: center; justify-content: center;">
+              <i data-lucide="navigation" style="width: 18px; height: 18px;"></i>
+            </div>
+            <h3 style="margin: 0; font-size: 1.15rem; font-weight: 700; color: var(--text-main);">Navigation & Routing</h3>
+          </div>
+
+          <div class="form-group checkbox-group" style="display: flex; align-items: flex-start; gap: 12px; cursor: pointer;">
+            <input type="checkbox" id="page-auto-reroute-checkbox" style="width: 18px; height: 18px; margin-top: 2px; cursor: pointer; accent-color: var(--color-primary);">
+            <div>
+              <label for="page-auto-reroute-checkbox" style="font-size: 0.92rem; font-weight: 600; cursor: pointer; display: block; color: var(--text-main);">Automatisches Re-Routing</label>
+              <span style="font-size: 0.78rem; color: var(--text-dimmed); display: block; margin-top: 2px;">Berechnet bei Abweichung vom Weg automatisch eine Ausweichroute.</span>
             </div>
           </div>
         </section>
+
+        <!-- SECTION 3: About Vialo -->
+        <section class="settings-group-card" style="background: rgba(255, 255, 255, 0.03); border: 1px solid var(--color-border); border-radius: 16px; padding: 18px; text-align: center;">
+          <div style="background: rgba(141, 182, 0, 0.1); width: 60px; height: 60px; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin: 0 auto 12px auto;">
+            <i data-lucide="compass" style="width: 32px; height: 32px; color: var(--color-secondary);"></i>
+          </div>
+          <h4 style="margin: 0 0 4px 0; font-size: 1.05rem; font-weight: 700; color: var(--text-main);">Vialo</h4>
+          <p style="font-size: 0.8rem; color: var(--text-dimmed); margin: 0 0 10px 0;">Version 1.0.0 (Offline-first Navigation)</p>
+          <p style="font-size: 0.82rem; color: var(--text-dimmed); margin: 0; line-height: 1.4;">
+            Minimalistische Outdoor-Navigation für maximale Akkueffizienz und Ausfallsicherheit ohne Mobilfunknetz.
+          </p>
+        </section>
+
       </main>
     </div>
   </div>
